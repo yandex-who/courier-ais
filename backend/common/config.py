@@ -6,3 +6,8 @@ REDIS_URL = os.environ.get("REDIS_URL", "")
 CORE_URL = os.environ.get("CORE_URL", "http://core:8000")
 DISPATCH_URL = os.environ.get("DISPATCH_URL", "http://dispatch:8000")
 TRACKING_URL = os.environ.get("TRACKING_URL", "http://tracking:8000")
+
+# Подпись токенов доступа: общий секрет, токен проверяется в каждом сервисе (АК-5)
+JWT_SECRET = os.environ.get("JWT_SECRET", "")
+JWT_ALGORITHM = os.environ.get("JWT_ALGORITHM", "HS256")
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
