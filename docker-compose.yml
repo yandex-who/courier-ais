@@ -12,6 +12,7 @@ services:
     depends_on:
       - core
       - tracking
+      - notify
     restart: unless-stopped
 
   core:
@@ -24,6 +25,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       DISPATCH_URL: http://dispatch:8000
       TRACKING_URL: http://tracking:8000
+      JWT_SECRET: ${JWT_SECRET}
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,6 +49,8 @@ services:
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       CORE_URL: http://core:8000
       YANDEX_MAPS_API_KEY: ${YANDEX_MAPS_API_KEY:-}
+      JWT_SECRET: ${JWT_SECRET}
+      TRACKING_URL: http://tracking:8000
     depends_on:
       postgres:
         condition: service_healthy
@@ -68,6 +72,7 @@ services:
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       REDIS_URL: redis://redis:6379/1
       CORE_URL: http://core:8000
+      JWT_SECRET: ${JWT_SECRET}
     depends_on:
       postgres:
         condition: service_healthy
@@ -90,6 +95,10 @@ services:
       DATABASE_URL: postgresql+psycopg://notify_user:${NOTIFY_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       CORE_URL: http://core:8000
+      JWT_SECRET: ${JWT_SECRET}
+      SMTP_HOST: mailhog
+      SMTP_PORT: "1025"
+      PUSH_PROVIDER: mock
     depends_on:
       postgres:
         condition: service_healthy
@@ -144,6 +153,19 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+
+  mailhog:
+    image: mailhog/mailhog
+    ports: [ "127.0.0.1:8025:8025" ]
+    restart: unless-stopped
+
+  # мок для фронтенда
+  prism:
+    image: stoplight/prism:5
+    command: mock -h 0.0.0.0 -p 4010 /docs/openapi/core.json
+    volumes: [ "./docs:/docs:ro" ]
+    ports: [ "4010:4010" ]
+    profiles: [ "mock" ]
 
 volumes:
   pgdata:
