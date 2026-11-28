@@ -3,3 +3,11 @@ name = "courier-ais"
 version = "0.1.1"
 requires-python = ">=3.12"
 dependencies = []
+
+[tool.uv.workspace]
+members = [
+    "backend/core",
+    "backend/dispatch",
+    "backend/tracking",
+    "backend/notify",
+]
