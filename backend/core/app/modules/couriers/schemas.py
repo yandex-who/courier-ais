@@ -1,0 +1,68 @@
+"""
+Pydantic-схемы модуля couriers (курьеры и смены).
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.modules.orders.status_machine import OrderStatus
+
+
+class StartShiftResponse(BaseModel):
+    """Ответ на запуск смены."""
+    courier_id: int = Field(..., examples=[12])
+    shift_status: str = Field("free", examples=["free"])  # off | free | busy
+    started_at: datetime
+
+
+class EndShiftResponse(BaseModel):
+    """Ответ на завершение смены."""
+    courier_id: int = Field(..., examples=[12])
+    shift_status: str = Field("off", examples=["off"])
+    ended_at: datetime
+
+
+class CourierOrderResponse(BaseModel):
+    """Заказ, назначенный курьеру (сокращённое представление)."""
+    id: int = Field(..., examples=[1050])
+    status: OrderStatus = Field(..., examples=[OrderStatus.ASSIGNED])
+    recipient_name: str = Field(..., examples=["Иван Иванов"])
+    recipient_phone: str = Field(..., examples=["+79111234567"])
+    pickup_address_short: str = Field(..., examples=["Лиговский пр., д. 50"])
+    delivery_address_short: str = Field(..., examples=["Невский пр., д. 28"])
+    lat: float = Field(..., examples=[59.94])
+    lon: float = Field(..., examples=[30.33])
+
+
+class CourierOrdersListResponse(BaseModel):
+    """Список назначенных заказов курьера."""
+    items: list[CourierOrderResponse]
+    total: int = Field(0, examples=[0])
+
+
+class UpdateOrderStatusRequest(BaseModel):
+    """Курьер обновляет статус заказа (Забран / В пути / Доставлен)."""
+    target_status: OrderStatus = Field(..., examples=[OrderStatus.PICKED_UP])
+
+    @field_validator("target_status")
+    @classmethod
+    def _allowed_for_courier(cls, v: OrderStatus) -> OrderStatus:
+        if v not in (OrderStatus.PICKED_UP, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED):
+            raise ValueError(
+                "courier can only set PICKED_UP, IN_TRANSIT or DELIVERED"
+            )
+        return v
+
+
+class RefuseOrderRequest(BaseModel):
+    """Курьер отказывается от заказа (до забора посылки)."""
+    reason: str = Field(..., max_length=500, examples=["Сломалась машина"])
+
+
+class UpdateLocationRequest(BaseModel):
+    """Курьер передаёт свою геопозицию."""
+    lat: float = Field(..., ge=-90, le=90, examples=[59.9300])
+    lon: float = Field(..., ge=-180, le=180, examples=[30.3400])
