@@ -39,6 +39,7 @@ def list_pending_couriers() -> PendingCouriersListResponse:
 @router.post(
     "/couriers/{courier_id}/approve",
     summary="Одобрить заявку курьера",
+    include_in_schema=False,
 )
 def approve_courier(courier_id: int, req: ApproveRequest) -> dict:
     return {"status": "ok", "courier_id": courier_id, "action": "approved"}
@@ -47,6 +48,7 @@ def approve_courier(courier_id: int, req: ApproveRequest) -> dict:
 @router.post(
     "/couriers/{courier_id}/reject",
     summary="Отклонить заявку курьера",
+    include_in_schema=False,
 )
 def reject_courier(courier_id: int, req: RejectRequest) -> dict:
     return {"status": "ok", "courier_id": courier_id, "action": "rejected"}
@@ -55,6 +57,7 @@ def reject_courier(courier_id: int, req: RejectRequest) -> dict:
 @router.post(
     "/orders/{order_id}/reassign",
     summary="Переназначить курьера вручную",
+    include_in_schema=False,
 )
 def reassign_order(order_id: int, req: ReassignRequest) -> dict:
     return {
@@ -67,6 +70,7 @@ def reassign_order(order_id: int, req: ReassignRequest) -> dict:
 @router.post(
     "/users/{user_id}/block",
     summary="Заблокировать пользователя",
+    include_in_schema=False,
 )
 def block_user(user_id: int, req: BlockUserRequest) -> dict:
     return {"status": "ok", "user_id": user_id, "action": "blocked"}

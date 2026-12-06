@@ -1027,222 +1027,6 @@
         }
       }
     },
-    "/v1/admin/couriers/{courier_id}/approve": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Одобрить заявку курьера",
-        "operationId": "approve_courier_v1_admin_couriers__courier_id__approve_post",
-        "parameters": [
-          {
-            "name": "courier_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Courier Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApproveRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Approve Courier V1 Admin Couriers  Courier Id  Approve Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/admin/couriers/{courier_id}/reject": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Отклонить заявку курьера",
-        "operationId": "reject_courier_v1_admin_couriers__courier_id__reject_post",
-        "parameters": [
-          {
-            "name": "courier_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Courier Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RejectRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Reject Courier V1 Admin Couriers  Courier Id  Reject Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/admin/orders/{order_id}/reassign": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Переназначить курьера вручную",
-        "operationId": "reassign_order_v1_admin_orders__order_id__reassign_post",
-        "parameters": [
-          {
-            "name": "order_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Order Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReassignRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Reassign Order V1 Admin Orders  Order Id  Reassign Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/admin/users/{user_id}/block": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Заблокировать пользователя",
-        "operationId": "block_user_v1_admin_users__user_id__block_post",
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "User Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BlockUserRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Block User V1 Admin Users  User Id  Block Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/admin/dashboard": {
       "get": {
         "tags": [
@@ -1388,48 +1172,7 @@
           "lat",
           "lon"
         ],
-        "title": "Address",
-        "description": "Адрес. Поле text — человекочитаемая строка, lat/lon — координаты (обязательны)."
-      },
-      "ApproveRequest": {
-        "properties": {
-          "note": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 500
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Note",
-            "examples": [
-              "Проверен паспорт"
-            ]
-          }
-        },
-        "type": "object",
-        "title": "ApproveRequest",
-        "description": "Одобрение заявки курьера."
-      },
-      "BlockUserRequest": {
-        "properties": {
-          "reason": {
-            "type": "string",
-            "maxLength": 500,
-            "title": "Reason",
-            "examples": [
-              "Нарушение правил"
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "reason"
-        ],
-        "title": "BlockUserRequest",
-        "description": "Блокировка пользователя."
+        "title": "Address"
       },
       "CancelOrderRequest": {
         "properties": {
@@ -2424,32 +2167,6 @@
         "title": "PendingCouriersListResponse",
         "description": "Список заявок курьеров на модерации."
       },
-      "ReassignRequest": {
-        "properties": {
-          "new_courier_id": {
-            "type": "integer",
-            "title": "New Courier Id",
-            "examples": [
-              5
-            ]
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 500,
-            "title": "Reason",
-            "examples": [
-              "Курьер не выходит на связь"
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "new_courier_id",
-          "reason"
-        ],
-        "title": "ReassignRequest",
-        "description": "Ручное переназначение курьера администратором."
-      },
       "Recipient": {
         "properties": {
           "name": {
@@ -2575,24 +2292,6 @@
         ],
         "title": "RegisterRequest",
         "description": "Регистрация нового пользователя (клиент или курьер)."
-      },
-      "RejectRequest": {
-        "properties": {
-          "reason": {
-            "type": "string",
-            "maxLength": 500,
-            "title": "Reason",
-            "examples": [
-              "Некорректные данные"
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "reason"
-        ],
-        "title": "RejectRequest",
-        "description": "Отклонение заявки курьера."
       },
       "Role": {
         "type": "string",
@@ -2751,6 +2450,13 @@
           "type": {
             "type": "string",
             "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
         },
         "type": "object",
