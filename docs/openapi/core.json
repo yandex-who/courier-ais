@@ -1,0 +1,2502 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Курьерская АИС: Ядро",
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность. Эндпойнты с бизнес-логикой — заглушки для OpenAPI v0; реальная логика будет добавлена на следующей неделе.",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/v1/auth/register": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Регистрация пользователя",
+        "description": "Регистрация нового клиента или курьера. Заглушка — возвращает пример.",
+        "operationId": "register_v1_auth_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Вход в систему",
+        "operationId": "login_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Обновить access-токен",
+        "operationId": "refresh_v1_auth_refresh_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Выйти",
+        "description": "Инвалидирует текущую пару токенов. Заглушка.",
+        "operationId": "logout_v1_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Logout V1 Auth Logout Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Профиль текущего пользователя",
+        "operationId": "me_v1_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/shift/start": {
+      "post": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Открыть смену",
+        "operationId": "start_shift_v1_couriers_shift_start_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartShiftResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/shift/end": {
+      "post": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Закрыть смену",
+        "operationId": "end_shift_v1_couriers_shift_end_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndShiftResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/orders": {
+      "get": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Назначенные заказы курьера",
+        "operationId": "list_courier_orders_v1_couriers_orders_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourierOrdersListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/orders/{order_id}/accept": {
+      "post": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Принять заказ (курьером)",
+        "description": "Курьер подтверждает, что берёт заказ в работу.",
+        "operationId": "accept_order_v1_couriers_orders__order_id__accept_post",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourierOrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/orders/{order_id}/refuse": {
+      "post": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Отказаться от заказа (до забора)",
+        "description": "Курьер отказывается от заказа — статус возвращается в CREATED.",
+        "operationId": "refuse_order_v1_couriers_orders__order_id__refuse_post",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefuseOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourierOrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/orders/{order_id}/status": {
+      "post": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Обновить статус заказа курьером",
+        "description": "Курьер переводит заказ в PICKED_UP, IN_TRANSIT или DELIVERED.",
+        "operationId": "update_order_status_v1_couriers_orders__order_id__status_post",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrderStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourierOrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/couriers/location": {
+      "post": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Передать геопозицию",
+        "description": "Курьер шлёт свои координаты. Заглушка — всегда 204.",
+        "operationId": "update_location_v1_couriers_location_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders": {
+      "post": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Создать заказ (клиент)",
+        "description": "Создаёт новый заказ от лица авторизованного клиента. Заглушка — возвращает пример ответа, в БД ничего не пишет.",
+        "operationId": "create_order_v1_orders_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Список заказов клиента",
+        "description": "Возвращает пагинированный список заказов текущего клиента.",
+        "operationId": "list_orders_v1_orders_get",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "examples": [
+                1
+              ],
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "examples": [
+                20
+              ],
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OrderStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "in_transit"
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{order_id}": {
+      "get": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Карточка заказа",
+        "description": "Возвращает полную карточку заказа по id.",
+        "operationId": "get_order_v1_orders__order_id__get",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{order_id}/cancel": {
+      "post": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Отменить заказ",
+        "description": "Отмена заказа клиентом/партнёром/админом по правилам статус-машины.",
+        "operationId": "cancel_order_v1_orders__order_id__cancel_post",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{order_id}/track": {
+      "get": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Отследить заказ",
+        "description": "Текущая геопозиция курьера и ETA для заказа в доставке.",
+        "operationId": "track_order_v1_orders__order_id__track_get",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderTrackResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Создать заказ от партнёра",
+        "operationId": "create_partner_order_v1_partners_orders_post",
+        "parameters": [
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_abc123"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartnerOrderCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerOrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders/batch": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Пакетное создание заказов",
+        "operationId": "batch_create_partner_orders_v1_partners_orders_batch_post",
+        "parameters": [
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_abc123"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartnerBatchCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerBatchCreateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders/{order_id}/cancel": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Отменить заказ (партнёром)",
+        "operationId": "cancel_partner_order_v1_partners_orders__order_id__cancel_post",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_abc123"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartnerCancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerOrderResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/webhook": {
+      "put": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Обновить URL вебхука",
+        "operationId": "update_webhook_v1_partners_webhook_put",
+        "parameters": [
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_abc123"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Webhook V1 Partners Webhook Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/warehouse": {
+      "put": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Обновить адрес склада по умолчанию",
+        "operationId": "update_warehouse_v1_partners_warehouse_put",
+        "parameters": [
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_abc123"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WarehouseUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Warehouse V1 Partners Warehouse Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/couriers/pending": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Заявки курьеров на модерации",
+        "operationId": "list_pending_couriers_v1_admin_couriers_pending_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingCouriersListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/dashboard": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Сводка для дашборда",
+        "operationId": "dashboard_v1_admin_dashboard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reports/orders": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Отчёт по заказам за период",
+        "description": "Агрегированный отчёт по заказам за указанный период. Заглушка.",
+        "operationId": "orders_report_v1_reports_orders_get",
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "examples": [
+                "2026-11-01"
+              ],
+              "title": "Date From"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "examples": [
+                "2026-11-30"
+              ],
+              "title": "Date To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Orders Report V1 Reports Orders Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Address": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Text"
+          },
+          "lat": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Lat"
+          },
+          "lon": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Lon"
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "lat",
+          "lon"
+        ],
+        "title": "Address"
+      },
+      "CancelOrderRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "examples": [
+              "Передумал"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "CancelOrderRequest",
+        "description": "Отмена заказа."
+      },
+      "CourierOrderResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              1050
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "assigned"
+            ]
+          },
+          "recipient_name": {
+            "type": "string",
+            "title": "Recipient Name",
+            "examples": [
+              "Иван Иванов"
+            ]
+          },
+          "recipient_phone": {
+            "type": "string",
+            "title": "Recipient Phone",
+            "examples": [
+              "+79111234567"
+            ]
+          },
+          "pickup_text": {
+            "type": "string",
+            "title": "Pickup Text",
+            "examples": [
+              "Лиговский пр., д. 50"
+            ]
+          },
+          "dropoff_text": {
+            "type": "string",
+            "title": "Dropoff Text",
+            "examples": [
+              "Невский пр., д. 28"
+            ]
+          },
+          "lat": {
+            "type": "number",
+            "title": "Lat",
+            "examples": [
+              59.94
+            ]
+          },
+          "lon": {
+            "type": "number",
+            "title": "Lon",
+            "examples": [
+              30.33
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "recipient_name",
+          "recipient_phone",
+          "pickup_text",
+          "dropoff_text",
+          "lat",
+          "lon"
+        ],
+        "title": "CourierOrderResponse",
+        "description": "Заказ, назначенный курьеру (сокращённое представление)."
+      },
+      "CourierOrdersListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CourierOrderResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              0
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "CourierOrdersListResponse",
+        "description": "Список назначенных заказов курьера."
+      },
+      "CreateOrderRequest": {
+        "properties": {
+          "pickup": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parcel": {
+            "$ref": "#/components/schemas/Parcel"
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Recipient"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment",
+            "examples": [
+              "Позвонить за час"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "pickup",
+          "dropoff",
+          "parcel",
+          "recipient"
+        ],
+        "title": "CreateOrderRequest",
+        "description": "Создание заказа клиентом."
+      },
+      "DashboardResponse": {
+        "properties": {
+          "orders_active": {
+            "type": "integer",
+            "title": "Orders Active",
+            "default": 0,
+            "examples": [
+              12
+            ]
+          },
+          "orders_in_transit": {
+            "type": "integer",
+            "title": "Orders In Transit",
+            "default": 0,
+            "examples": [
+              5
+            ]
+          },
+          "couriers_free": {
+            "type": "integer",
+            "title": "Couriers Free",
+            "default": 0,
+            "examples": [
+              8
+            ]
+          },
+          "couriers_busy": {
+            "type": "integer",
+            "title": "Couriers Busy",
+            "default": 0,
+            "examples": [
+              4
+            ]
+          },
+          "couriers_off": {
+            "type": "integer",
+            "title": "Couriers Off",
+            "default": 0,
+            "examples": [
+              20
+            ]
+          },
+          "pending_moderation": {
+            "type": "integer",
+            "title": "Pending Moderation",
+            "default": 0,
+            "examples": [
+              2
+            ]
+          },
+          "problematic_orders": {
+            "type": "integer",
+            "title": "Problematic Orders",
+            "default": 0,
+            "examples": [
+              1
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "updated_at"
+        ],
+        "title": "DashboardResponse",
+        "description": "Сводка для дашборда администратора."
+      },
+      "EndShiftResponse": {
+        "properties": {
+          "courier_id": {
+            "type": "integer",
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "shift_status": {
+            "$ref": "#/components/schemas/ShiftStatus",
+            "default": "off",
+            "examples": [
+              "off"
+            ]
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ended At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "courier_id",
+          "ended_at"
+        ],
+        "title": "EndShiftResponse",
+        "description": "Ответ на завершение смены."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LoginRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "title": "Email",
+            "examples": [
+              "ivan@example.com"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "title": "Password",
+            "examples": [
+              "strong-password"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "description": "Вход в систему по email + пароль."
+      },
+      "MeResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              1
+            ]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Иван Иванов"
+            ]
+          },
+          "email": {
+            "type": "string",
+            "title": "Email",
+            "examples": [
+              "ivan@example.com"
+            ]
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone",
+            "examples": [
+              "+79111234567"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "examples": [
+              "client"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "examples": [
+              "active"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "phone",
+          "role",
+          "status",
+          "created_at"
+        ],
+        "title": "MeResponse",
+        "description": "Текущий пользователь."
+      },
+      "OrderListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderShortResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "examples": [
+              0
+            ]
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page",
+            "default": 1,
+            "examples": [
+              1
+            ]
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size",
+            "default": 20,
+            "examples": [
+              20
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "OrderListResponse",
+        "description": "Пагинированный список заказов."
+      },
+      "OrderResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              1050
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "created"
+            ]
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id",
+            "examples": [
+              1
+            ]
+          },
+          "partner_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partner Id",
+            "examples": [
+              5
+            ]
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id",
+            "examples": [
+              "SHOP-2050"
+            ]
+          },
+          "courier_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "pickup": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parcel": {
+            "$ref": "#/components/schemas/Parcel"
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Recipient"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "is_test": {
+            "type": "boolean",
+            "title": "Is Test",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
+          "auto_assign_disabled": {
+            "type": "boolean",
+            "title": "Auto Assign Disabled",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
+          "expected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "pickup",
+          "dropoff",
+          "parcel",
+          "recipient",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "OrderResponse",
+        "description": "Полная карточка заказа."
+      },
+      "OrderShortResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              1050
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "in_transit"
+            ]
+          },
+          "recipient_name": {
+            "type": "string",
+            "title": "Recipient Name",
+            "examples": [
+              "Иван Иванов"
+            ]
+          },
+          "dropoff_text": {
+            "type": "string",
+            "title": "Dropoff Text",
+            "examples": [
+              "Невский пр., д. 28"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "recipient_name",
+          "dropoff_text",
+          "created_at"
+        ],
+        "title": "OrderShortResponse",
+        "description": "Сокращённое представление заказа для списков."
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "created",
+          "assigned",
+          "picked_up",
+          "in_transit",
+          "delivered",
+          "cancelled"
+        ],
+        "title": "OrderStatus"
+      },
+      "OrderTrackResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id",
+            "examples": [
+              1050
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "in_transit"
+            ]
+          },
+          "courier_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Lat",
+            "examples": [
+              59.93
+            ]
+          },
+          "courier_lon": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Lon",
+            "examples": [
+              30.34
+            ]
+          },
+          "eta_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta Minutes",
+            "examples": [
+              25
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "status"
+        ],
+        "title": "OrderTrackResponse",
+        "description": "Текущее состояние заказа для отслеживания клиентом."
+      },
+      "Parcel": {
+        "properties": {
+          "weight_kg": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Weight Kg",
+            "examples": [
+              2.5
+            ]
+          },
+          "length_cm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Length Cm",
+            "examples": [
+              30
+            ]
+          },
+          "width_cm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Cm",
+            "examples": [
+              20
+            ]
+          },
+          "height_cm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height Cm",
+            "examples": [
+              15
+            ]
+          },
+          "fragile": {
+            "type": "boolean",
+            "title": "Fragile",
+            "default": false,
+            "examples": [
+              false
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "weight_kg"
+        ],
+        "title": "Parcel",
+        "description": "Параметры посылки."
+      },
+      "PartnerBatchCreateRequest": {
+        "properties": {
+          "orders": {
+            "items": {
+              "$ref": "#/components/schemas/PartnerOrderCreateRequest"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Orders"
+          }
+        },
+        "type": "object",
+        "required": [
+          "orders"
+        ],
+        "title": "PartnerBatchCreateRequest",
+        "description": "Пакетное создание заказов от партнёра."
+      },
+      "PartnerBatchCreateResponse": {
+        "properties": {
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/PartnerOrderResponse"
+            },
+            "type": "array",
+            "title": "Created"
+          },
+          "failed": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Failed",
+            "examples": [
+              []
+            ]
+          },
+          "total_created": {
+            "type": "integer",
+            "title": "Total Created",
+            "examples": [
+              1
+            ]
+          },
+          "total_failed": {
+            "type": "integer",
+            "title": "Total Failed",
+            "default": 0,
+            "examples": [
+              0
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "created",
+          "total_created"
+        ],
+        "title": "PartnerBatchCreateResponse",
+        "description": "Ответ на пакетное создание заказов."
+      },
+      "PartnerCancelRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Reason",
+            "examples": [
+              "Отмена клиентом магазина"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "PartnerCancelRequest",
+        "description": "Отмена заказа партнёром."
+      },
+      "PartnerOrderCreateRequest": {
+        "properties": {
+          "external_id": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "External Id",
+            "examples": [
+              "SHOP-2050"
+            ]
+          },
+          "pickup": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parcel": {
+            "$ref": "#/components/schemas/Parcel"
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Recipient"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment",
+            "examples": [
+              "Осторожно, стекло"
+            ]
+          },
+          "is_test": {
+            "type": "boolean",
+            "title": "Is Test",
+            "default": false,
+            "examples": [
+              false
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "external_id",
+          "pickup",
+          "dropoff",
+          "parcel",
+          "recipient"
+        ],
+        "title": "PartnerOrderCreateRequest",
+        "description": "Создание одного заказа от партнёра через API."
+      },
+      "PartnerOrderResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              2050
+            ]
+          },
+          "external_id": {
+            "type": "string",
+            "title": "External Id",
+            "examples": [
+              "SHOP-2050"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "created"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "external_id",
+          "status",
+          "created_at"
+        ],
+        "title": "PartnerOrderResponse",
+        "description": "Ответ на создание заказа партнёром."
+      },
+      "PendingCourierResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              12
+            ]
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id",
+            "examples": [
+              42
+            ]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Пётр Петров"
+            ]
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone",
+            "examples": [
+              "+79111234567"
+            ]
+          },
+          "email": {
+            "type": "string",
+            "title": "Email",
+            "examples": [
+              "peter@example.com"
+            ]
+          },
+          "applied_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Applied At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "phone",
+          "email",
+          "applied_at"
+        ],
+        "title": "PendingCourierResponse",
+        "description": "Заявка курьера на модерации."
+      },
+      "PendingCouriersListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PendingCourierResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              0
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "PendingCouriersListResponse",
+        "description": "Список заявок курьеров на модерации."
+      },
+      "Recipient": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Иван Иванов"
+            ]
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone",
+            "examples": [
+              "+79111234567"
+            ]
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email",
+            "examples": [
+              "ivan@example.com"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "phone"
+        ],
+        "title": "Recipient",
+        "description": "Получатель заказа."
+      },
+      "RefreshRequest": {
+        "properties": {
+          "refresh_token": {
+            "type": "string",
+            "title": "Refresh Token",
+            "examples": [
+              "eyJhbGciOi..."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "refresh_token"
+        ],
+        "title": "RefreshRequest",
+        "description": "Обновление access-токена."
+      },
+      "RefuseOrderRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Reason",
+            "examples": [
+              "Сломалась машина"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RefuseOrderRequest",
+        "description": "Курьер отказывается от заказа (до забора посылки)."
+      },
+      "RegisterRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "examples": [
+              "Иван Иванов"
+            ]
+          },
+          "email": {
+            "type": "string",
+            "title": "Email",
+            "examples": [
+              "ivan@example.com"
+            ]
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone",
+            "examples": [
+              "+79111234567"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "Password",
+            "examples": [
+              "strong-password"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "default": "client",
+            "examples": [
+              "client"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "email",
+          "phone",
+          "password"
+        ],
+        "title": "RegisterRequest",
+        "description": "Регистрация нового пользователя (клиент или курьер)."
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "client",
+          "courier",
+          "admin"
+        ],
+        "title": "Role"
+      },
+      "ShiftStatus": {
+        "type": "string",
+        "enum": [
+          "free",
+          "busy",
+          "off"
+        ],
+        "title": "ShiftStatus"
+      },
+      "StartShiftResponse": {
+        "properties": {
+          "courier_id": {
+            "type": "integer",
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "shift_status": {
+            "$ref": "#/components/schemas/ShiftStatus",
+            "default": "free",
+            "examples": [
+              "free"
+            ]
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "courier_id",
+          "started_at"
+        ],
+        "title": "StartShiftResponse",
+        "description": "Ответ на запуск смены."
+      },
+      "TokenResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token",
+            "examples": [
+              "eyJhbGciOi..."
+            ]
+          },
+          "refresh_token": {
+            "type": "string",
+            "title": "Refresh Token",
+            "examples": [
+              "eyJhbGciOi..."
+            ]
+          },
+          "token_type": {
+            "type": "string",
+            "title": "Token Type",
+            "default": "bearer",
+            "examples": [
+              "bearer"
+            ]
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "default": 900,
+            "examples": [
+              900
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "refresh_token"
+        ],
+        "title": "TokenResponse",
+        "description": "Пара токенов JWT."
+      },
+      "UpdateLocationRequest": {
+        "properties": {
+          "lat": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Lat",
+            "examples": [
+              59.93
+            ]
+          },
+          "lon": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Lon",
+            "examples": [
+              30.34
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "lat",
+          "lon"
+        ],
+        "title": "UpdateLocationRequest",
+        "description": "Курьер передаёт свою геопозицию."
+      },
+      "UpdateOrderStatusRequest": {
+        "properties": {
+          "target_status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "picked_up"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "target_status"
+        ],
+        "title": "UpdateOrderStatusRequest",
+        "description": "Курьер обновляет статус заказа (Забран / В пути / Доставлен)."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "WarehouseUpdateRequest": {
+        "properties": {
+          "warehouse": {
+            "$ref": "#/components/schemas/Address"
+          }
+        },
+        "type": "object",
+        "required": [
+          "warehouse"
+        ],
+        "title": "WarehouseUpdateRequest",
+        "description": "Обновление адреса склада по умолчанию (Address из common.event_models)."
+      },
+      "WebhookUpdateRequest": {
+        "properties": {
+          "webhook_url": {
+            "type": "string",
+            "title": "Webhook Url",
+            "examples": [
+              "https://shop.example.com/webhooks/delivery"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "webhook_url"
+        ],
+        "title": "WebhookUpdateRequest",
+        "description": "Обновление URL вебхука партнёра."
+      }
+    }
+  }
+}
