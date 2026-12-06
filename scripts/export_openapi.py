@@ -21,11 +21,13 @@ from pathlib import Path
 
 
 def main() -> int:
-    # Добавить backend/ в sys.path, чтобы импорт app работал.
+    # Добавить backend/ и backend/core/ в sys.path, чтобы видеть common и app.
     here = Path(__file__).resolve().parent
     repo_root = here.parent
     backend_dir = repo_root / "backend"
+    core_dir = backend_dir / "core"
     sys.path.insert(0, str(backend_dir))
+    sys.path.insert(0, str(core_dir))
 
     # Импорт после настройки sys.path.
     from app.main import app  # type: ignore

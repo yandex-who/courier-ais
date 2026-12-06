@@ -1,6 +1,10 @@
 """
 Pydantic-схемы модуля orders.
 Полное описание запросов и ответов для выгрузки OpenAPI v0.
+
+Address берём из common.event_models (text, lat, lon, extra) — единый контракт
+для всей системы. OrderStatus/Initiator — из common.enums.
+ID — int (BigInteger autoincrement в БД).
 """
 from __future__ import annotations
 
@@ -9,23 +13,13 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.modules.orders.status_machine import OrderStatus
+from common.enums import Initiator, OrderStatus
+from common.event_models import Address
 
 
 # =====================================================================
-# Вложенные модели (сложные поля)
+# Вложенные модели (Parcel, Recipient — уникальны для orders)
 # =====================================================================
-
-class Address(BaseModel):
-    """Адрес с координатами. Используется как в pickup, так и в delivery."""
-    model_config = ConfigDict(populate_by_name=True)
-
-    street: str = Field(..., examples=["Невский пр., д. 28, кв. 12"])
-    city: str = Field("Санкт-Петербург", examples=["Санкт-Петербург"])
-    lat: float = Field(..., ge=-90, le=90, examples=[59.9355])
-    lon: float = Field(..., ge=-180, le=180, examples=[30.3257])
-    comment: Optional[str] = Field(None, examples=["Код домофона 1234"])
-
 
 class Parcel(BaseModel):
     """Параметры посылки."""
@@ -56,8 +50,8 @@ class Recipient(BaseModel):
 
 class CreateOrderRequest(BaseModel):
     """Создание заказа клиентом."""
-    pickup_address: Address
-    delivery_address: Address
+    pickup: Address
+    dropoff: Address
     parcel: Parcel
     recipient: Recipient
     comment: Optional[str] = Field(None, max_length=1000, examples=["Позвонить за час"])
@@ -74,17 +68,22 @@ class CancelOrderRequest(BaseModel):
 
 class OrderResponse(BaseModel):
     """Полная карточка заказа."""
+    model_config = ConfigDict(from_attributes=True)
+
     id: int = Field(..., examples=[1050])
     status: OrderStatus = Field(..., examples=[OrderStatus.CREATED])
-    pickup_address: Address
-    delivery_address: Address
-    parcel: Parcel
-    recipient: Recipient
-    courier_id: Optional[int] = Field(None, examples=[12])
-    client_id: int = Field(..., examples=[1])
+    client_id: Optional[int] = Field(None, examples=[1])
     partner_id: Optional[int] = Field(None, examples=[5])
     external_id: Optional[str] = Field(None, examples=["SHOP-2050"])
+    courier_id: Optional[int] = Field(None, examples=[12])
+    pickup: Address
+    dropoff: Address
+    parcel: Parcel
+    recipient: Recipient
+    comment: Optional[str] = None
     is_test: bool = Field(False, examples=[False])
+    auto_assign_disabled: bool = Field(False, examples=[False])
+    expected_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -94,7 +93,7 @@ class OrderShortResponse(BaseModel):
     id: int = Field(..., examples=[1050])
     status: OrderStatus = Field(..., examples=[OrderStatus.IN_TRANSIT])
     recipient_name: str = Field(..., examples=["Иван Иванов"])
-    delivery_address_short: str = Field(..., examples=["Невский пр., д. 28"])
+    dropoff_text: str = Field(..., examples=["Невский пр., д. 28"])
     created_at: datetime
 
 

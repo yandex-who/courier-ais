@@ -1,5 +1,8 @@
 """
 Pydantic-схемы модуля partners (партнёры и API-интеграция).
+
+Address берём из common.event_models. OrderStatus — из common.enums.
+ID — int.
 """
 from __future__ import annotations
 
@@ -8,15 +11,16 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from app.modules.orders.schemas import Address, Parcel, Recipient
-from app.modules.orders.status_machine import OrderStatus
+from common.enums import OrderStatus
+from common.event_models import Address
+from app.modules.orders.schemas import Parcel, Recipient
 
 
 class PartnerOrderCreateRequest(BaseModel):
     """Создание одного заказа от партнёра через API."""
     external_id: str = Field(..., max_length=100, examples=["SHOP-2050"])
-    pickup_address: Address
-    delivery_address: Address
+    pickup: Address
+    dropoff: Address
     parcel: Parcel
     recipient: Recipient
     comment: Optional[str] = Field(None, max_length=1000, examples=["Осторожно, стекло"])
@@ -55,5 +59,5 @@ class WebhookUpdateRequest(BaseModel):
 
 
 class WarehouseUpdateRequest(BaseModel):
-    """Обновление адреса склада по умолчанию."""
-    warehouse_address: Address
+    """Обновление адреса склада по умолчанию (Address из common.event_models)."""
+    warehouse: Address

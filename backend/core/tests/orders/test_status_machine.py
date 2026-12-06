@@ -1,9 +1,9 @@
 """Юнит-тесты чистой функции переходов статусов заказа. Без БД."""
 import pytest
 
+from common.enums import Initiator, OrderStatus
+
 from app.modules.orders.status_machine import (
-    InitiatorRole,
-    OrderStatus,
     TransitionError,
     transition,
 )
@@ -11,68 +11,70 @@ from app.modules.orders.status_machine import (
 
 # --- Разрешённые переходы ---
 
-@pytest.mark.parametrize("current,target,role", [
+@pytest.mark.parametrize("current,target,initiator", [
     # Основной поток: Создан → Назначен → Забран → В пути → Доставлен
-    (OrderStatus.CREATED,    OrderStatus.ASSIGNED,   InitiatorRole.SYSTEM),
-    (OrderStatus.ASSIGNED,   OrderStatus.PICKED_UP,  InitiatorRole.COURIER),
-    (OrderStatus.PICKED_UP,  OrderStatus.IN_TRANSIT, InitiatorRole.COURIER),
-    (OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED,  InitiatorRole.COURIER),
-    # Снятие курьера / отказ курьера: Назначен → Создан
-    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    InitiatorRole.SYSTEM),
-    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    InitiatorRole.ADMIN),
+    (OrderStatus.CREATED,    OrderStatus.ASSIGNED,   Initiator.SYSTEM),
+    (OrderStatus.ASSIGNED,   OrderStatus.PICKED_UP,  Initiator.COURIER),
+    (OrderStatus.PICKED_UP,  OrderStatus.IN_TRANSIT, Initiator.COURIER),
+    (OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED,  Initiator.COURIER),
+    # Снятие курьера / отказ курьера: Назначен → Создан (только system/admin)
+    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.SYSTEM),
+    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.ADMIN),
     # Отмена клиентом — до «Забран»
-    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  InitiatorRole.CLIENT),
-    (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  InitiatorRole.CLIENT),
+    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  Initiator.CLIENT),
+    (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  Initiator.CLIENT),
     # Отмена партнёром — до «Забран»
-    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  InitiatorRole.PARTNER),
-    (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  InitiatorRole.PARTNER),
+    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  Initiator.PARTNER),
+    (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  Initiator.PARTNER),
     # Отмена админом — на любом не-доставленном и не-конечном
-    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  InitiatorRole.ADMIN),
-    (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  InitiatorRole.ADMIN),
-    (OrderStatus.PICKED_UP,  OrderStatus.CANCELLED,  InitiatorRole.ADMIN),
-    (OrderStatus.IN_TRANSIT, OrderStatus.CANCELLED,  InitiatorRole.ADMIN),
+    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  Initiator.ADMIN),
+    (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  Initiator.ADMIN),
+    (OrderStatus.PICKED_UP,  OrderStatus.CANCELLED,  Initiator.ADMIN),
+    (OrderStatus.IN_TRANSIT, OrderStatus.CANCELLED,  Initiator.ADMIN),
 ])
-def test_allowed_transitions(current, target, role):
-    assert transition(current, target, role) == target
+def test_allowed_transitions(current, target, initiator):
+    assert transition(current, target, initiator) == target
 
 
 # --- Запрещённые переходы ---
 
-@pytest.mark.parametrize("current,target,role", [
-    # Из конечного нельзя выйти (любым role)
-    (OrderStatus.DELIVERED,  OrderStatus.CANCELLED,  InitiatorRole.ADMIN),
-    (OrderStatus.CANCELLED,  OrderStatus.CREATED,    InitiatorRole.SYSTEM),
-    (OrderStatus.DELIVERED,  OrderStatus.CREATED,    InitiatorRole.SYSTEM),
+@pytest.mark.parametrize("current,target,initiator", [
+    # Из конечного нельзя выйти (любым initiator)
+    (OrderStatus.DELIVERED,  OrderStatus.CANCELLED,  Initiator.ADMIN),
+    (OrderStatus.CANCELLED,  OrderStatus.CREATED,    Initiator.SYSTEM),
+    (OrderStatus.DELIVERED,  OrderStatus.CREATED,    Initiator.SYSTEM),
     # Курьер не может отменять заказ
-    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  InitiatorRole.COURIER),
+    (OrderStatus.CREATED,    OrderStatus.CANCELLED,  Initiator.COURIER),
     # Клиент не может отменить после «Забран»
-    (OrderStatus.PICKED_UP,  OrderStatus.CANCELLED,  InitiatorRole.CLIENT),
-    (OrderStatus.IN_TRANSIT, OrderStatus.CANCELLED,  InitiatorRole.CLIENT),
+    (OrderStatus.PICKED_UP,  OrderStatus.CANCELLED,  Initiator.CLIENT),
+    (OrderStatus.IN_TRANSIT, OrderStatus.CANCELLED,  Initiator.CLIENT),
     # Партнёр не может отменить после «Забран»
-    (OrderStatus.PICKED_UP,  OrderStatus.CANCELLED,  InitiatorRole.PARTNER),
-    (OrderStatus.IN_TRANSIT, OrderStatus.CANCELLED,  InitiatorRole.PARTNER),
+    (OrderStatus.PICKED_UP,  OrderStatus.CANCELLED,  Initiator.PARTNER),
+    (OrderStatus.IN_TRANSIT, OrderStatus.CANCELLED,  Initiator.PARTNER),
     # Через статус перепрыгивать нельзя
-    (OrderStatus.CREATED,    OrderStatus.PICKED_UP,  InitiatorRole.SYSTEM),
-    (OrderStatus.ASSIGNED,   OrderStatus.IN_TRANSIT, InitiatorRole.COURIER),
-    (OrderStatus.CREATED,    OrderStatus.DELIVERED,  InitiatorRole.SYSTEM),
+    (OrderStatus.CREATED,    OrderStatus.PICKED_UP,  Initiator.SYSTEM),
+    (OrderStatus.ASSIGNED,   OrderStatus.IN_TRANSIT, Initiator.COURIER),
+    (OrderStatus.CREATED,    OrderStatus.DELIVERED,  Initiator.SYSTEM),
     # Backward по основному потоку нельзя
-    (OrderStatus.PICKED_UP,  OrderStatus.ASSIGNED,   InitiatorRole.COURIER),
-    (OrderStatus.IN_TRANSIT, OrderStatus.PICKED_UP,  InitiatorRole.COURIER),
-    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    InitiatorRole.CLIENT),  # только system/admin
+    (OrderStatus.PICKED_UP,  OrderStatus.ASSIGNED,   Initiator.COURIER),
+    (OrderStatus.IN_TRANSIT, OrderStatus.PICKED_UP,  Initiator.COURIER),
+    # Снятие курьера клиентом/партнёром — нельзя
+    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.CLIENT),
+    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.PARTNER),
     # «Создан → Создан» — не переход
-    (OrderStatus.CREATED,    OrderStatus.CREATED,    InitiatorRole.SYSTEM),
+    (OrderStatus.CREATED,    OrderStatus.CREATED,    Initiator.SYSTEM),
 ])
-def test_forbidden_transitions(current, target, role):
+def test_forbidden_transitions(current, target, initiator):
     with pytest.raises(TransitionError):
-        transition(current, target, role)
+        transition(current, target, initiator)
 
 
 # --- Idempotency / чистота функции ---
 
 def test_function_is_pure():
     """Один и тот же вход всегда даёт один и тот же выход."""
-    r1 = transition(OrderStatus.CREATED, OrderStatus.ASSIGNED, InitiatorRole.SYSTEM)
-    r2 = transition(OrderStatus.CREATED, OrderStatus.ASSIGNED, InitiatorRole.SYSTEM)
+    r1 = transition(OrderStatus.CREATED, OrderStatus.ASSIGNED, Initiator.SYSTEM)
+    r2 = transition(OrderStatus.CREATED, OrderStatus.ASSIGNED, Initiator.SYSTEM)
     assert r1 == r2 == OrderStatus.ASSIGNED
 
 

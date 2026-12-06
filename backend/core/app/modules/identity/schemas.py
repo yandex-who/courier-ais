@@ -1,5 +1,7 @@
 """
 Pydantic-схемы модуля identity (аутентификация и доступ).
+
+Role берём из common.enums. ID — int.
 """
 from __future__ import annotations
 
@@ -8,6 +10,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from common.enums import Role
+
 
 class RegisterRequest(BaseModel):
     """Регистрация нового пользователя (клиент или курьер)."""
@@ -15,13 +19,13 @@ class RegisterRequest(BaseModel):
     email: str = Field(..., examples=["ivan@example.com"])
     phone: str = Field(..., examples=["+79111234567"])
     password: str = Field(..., min_length=8, max_length=128, examples=["strong-password"])
-    role: str = Field("client", examples=["client"])  # client | courier
+    role: Role = Field(Role.CLIENT, examples=[Role.CLIENT])
 
-    @field_validator("role")
+    @field_validator("phone")
     @classmethod
-    def _role_enum(cls, v: str) -> str:
-        if v not in ("client", "courier"):
-            raise ValueError("role must be 'client' or 'courier'")
+    def _phone_format(cls, v: str) -> str:
+        if not v.startswith("+7") or len(v) != 12 or not v[2:].isdigit():
+            raise ValueError("phone must be +7 followed by 10 digits")
         return v
 
 
@@ -50,6 +54,6 @@ class MeResponse(BaseModel):
     name: str = Field(..., examples=["Иван Иванов"])
     email: str = Field(..., examples=["ivan@example.com"])
     phone: str = Field(..., examples=["+79111234567"])
-    role: str = Field(..., examples=["client"])
+    role: Role = Field(..., examples=[Role.CLIENT])
     status: str = Field(..., examples=["active"])
     created_at: datetime

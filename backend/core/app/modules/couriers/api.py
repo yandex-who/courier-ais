@@ -4,8 +4,9 @@
 """
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, status
 
+from common.enums import OrderStatus, ShiftStatus
 from app.modules.couriers.schemas import (
     CourierOrderResponse,
     CourierOrdersListResponse,
@@ -15,7 +16,6 @@ from app.modules.couriers.schemas import (
     UpdateLocationRequest,
     UpdateOrderStatusRequest,
 )
-from app.modules.orders.status_machine import OrderStatus
 
 router = APIRouter(prefix="/v1/couriers", tags=["couriers"])
 
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/v1/couriers", tags=["couriers"])
 def start_shift() -> StartShiftResponse:
     return StartShiftResponse(
         courier_id=12,
-        shift_status="free",
+        shift_status=ShiftStatus.FREE,
         started_at=datetime.now(timezone.utc),
     )
 
@@ -41,7 +41,7 @@ def start_shift() -> StartShiftResponse:
 def end_shift() -> EndShiftResponse:
     return EndShiftResponse(
         courier_id=12,
-        shift_status="off",
+        shift_status=ShiftStatus.OFF,
         ended_at=datetime.now(timezone.utc),
     )
 
@@ -57,8 +57,8 @@ def list_courier_orders() -> CourierOrdersListResponse:
         status=OrderStatus.ASSIGNED,
         recipient_name="Иван Иванов",
         recipient_phone="+79111234567",
-        pickup_address_short="Лиговский пр., д. 50",
-        delivery_address_short="Невский пр., д. 28",
+        pickup_text="Лиговский пр., д. 50",
+        dropoff_text="Невский пр., д. 28",
         lat=59.94,
         lon=30.33,
     )
@@ -77,8 +77,8 @@ def accept_order(order_id: int) -> CourierOrderResponse:
         status=OrderStatus.ASSIGNED,
         recipient_name="Иван Иванов",
         recipient_phone="+79111234567",
-        pickup_address_short="Лиговский пр., д. 50",
-        delivery_address_short="Невский пр., д. 28",
+        pickup_text="Лиговский пр., д. 50",
+        dropoff_text="Невский пр., д. 28",
         lat=59.94,
         lon=30.33,
     )
@@ -96,8 +96,8 @@ def refuse_order(order_id: int, req: RefuseOrderRequest) -> CourierOrderResponse
         status=OrderStatus.CREATED,  # после отказа — обратно в Создан
         recipient_name="Иван Иванов",
         recipient_phone="+79111234567",
-        pickup_address_short="Лиговский пр., д. 50",
-        delivery_address_short="Невский пр., д. 28",
+        pickup_text="Лиговский пр., д. 50",
+        dropoff_text="Невский пр., д. 28",
         lat=59.94,
         lon=30.33,
     )
@@ -118,8 +118,8 @@ def update_order_status(
         status=req.target_status,
         recipient_name="Иван Иванов",
         recipient_phone="+79111234567",
-        pickup_address_short="Лиговский пр., д. 50",
-        delivery_address_short="Невский пр., д. 28",
+        pickup_text="Лиговский пр., д. 50",
+        dropoff_text="Невский пр., д. 28",
         lat=59.94,
         lon=30.33,
     )

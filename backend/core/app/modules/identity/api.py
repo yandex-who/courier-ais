@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter
 
+from common.enums import Role
 from app.modules.identity.schemas import (
     LoginRequest,
     MeResponse,
@@ -84,7 +85,7 @@ def me() -> MeResponse:
         name="Иван Иванов",
         email="ivan@example.com",
         phone="+79111234567",
-        role="client",
+        role=Role.CLIENT,
         status="active",
         created_at=datetime.now(timezone.utc),
     )

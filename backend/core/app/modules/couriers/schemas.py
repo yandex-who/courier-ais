@@ -1,5 +1,8 @@
 """
 Pydantic-схемы модуля couriers (курьеры и смены).
+
+ShiftStatus/OrderStatus берём из common.enums. Address — из common.event_models.
+ID — int.
 """
 from __future__ import annotations
 
@@ -8,20 +11,20 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.modules.orders.status_machine import OrderStatus
+from common.enums import OrderStatus, ShiftStatus
 
 
 class StartShiftResponse(BaseModel):
     """Ответ на запуск смены."""
     courier_id: int = Field(..., examples=[12])
-    shift_status: str = Field("free", examples=["free"])  # off | free | busy
+    shift_status: ShiftStatus = Field(ShiftStatus.FREE, examples=[ShiftStatus.FREE])
     started_at: datetime
 
 
 class EndShiftResponse(BaseModel):
     """Ответ на завершение смены."""
     courier_id: int = Field(..., examples=[12])
-    shift_status: str = Field("off", examples=["off"])
+    shift_status: ShiftStatus = Field(ShiftStatus.OFF, examples=[ShiftStatus.OFF])
     ended_at: datetime
 
 
@@ -31,8 +34,8 @@ class CourierOrderResponse(BaseModel):
     status: OrderStatus = Field(..., examples=[OrderStatus.ASSIGNED])
     recipient_name: str = Field(..., examples=["Иван Иванов"])
     recipient_phone: str = Field(..., examples=["+79111234567"])
-    pickup_address_short: str = Field(..., examples=["Лиговский пр., д. 50"])
-    delivery_address_short: str = Field(..., examples=["Невский пр., д. 28"])
+    pickup_text: str = Field(..., examples=["Лиговский пр., д. 50"])
+    dropoff_text: str = Field(..., examples=["Невский пр., д. 28"])
     lat: float = Field(..., examples=[59.94])
     lon: float = Field(..., examples=[30.33])
 

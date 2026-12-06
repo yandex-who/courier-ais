@@ -1,5 +1,6 @@
 """
 Pydantic-схемы модуля admin (администрирование).
+ID — int. Локальных enum-копий нет.
 """
 from __future__ import annotations
 

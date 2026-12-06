@@ -1,9 +1,13 @@
 """
-Конфигурация движка и сессии SQLAlchemy (синхронный psycopg).
+Конфигурация движка и сессий SQLAlchemy.
+
+Два движка:
+  - sync engine  — для Alembic и скриптов
+  - async engine — для FastAPI (асинхронные обработчики)
 
 Использование в repository.py:
-    from app.db.session import SessionLocal
-    with SessionLocal() as db:
+    from app.db.session import AsyncSessionLocal
+    async with AsyncSessionLocal() as session:
         ...
 """
 from __future__ import annotations
@@ -12,19 +16,36 @@ import os
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.base import Base
+from app.db.base import Base, CORE_SCHEMA
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
     "postgresql+psycopg://core_user:change_me_core@localhost:5432/courier",
 )
 
-# echo=False в проде; для отладки SQL — True.
-engine: Engine = create_engine(DATABASE_URL, echo=False, future=True)
+# async-вариант URL: psycopg -> asyncpg.
+# Поддерживаем оба: если задан DATABASE_URL с psycopg, делаем async-версию.
+ASYNC_DATABASE_URL = os.environ.get(
+    "ASYNC_DATABASE_URL",
+    DATABASE_URL.replace("+psycopg", "+asyncpg", 1)
+    if "+psycopg" in DATABASE_URL
+    else DATABASE_URL,
+)
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+# --- Sync engine (для Alembic и CLI-скриптов) ----------------------
+engine: Engine = create_engine(DATABASE_URL, echo=False, future=True)
+SessionLocal = sessionmaker(
+    bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
+)
+
+# --- Async engine (для FastAPI) -------------------------------------
+async_engine: AsyncEngine = create_async_engine(ASYNC_DATABASE_URL, echo=False, future=True)
+AsyncSessionLocal = async_sessionmaker(
+    bind=async_engine, autoflush=False, expire_on_commit=False, class_=AsyncSession
+)
 
 
 def init_schema() -> None:

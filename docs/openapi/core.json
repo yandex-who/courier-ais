@@ -1352,62 +1352,44 @@
     "schemas": {
       "Address": {
         "properties": {
-          "street": {
+          "text": {
             "type": "string",
-            "title": "Street",
-            "examples": [
-              "Невский пр., д. 28, кв. 12"
-            ]
-          },
-          "city": {
-            "type": "string",
-            "title": "City",
-            "default": "Санкт-Петербург",
-            "examples": [
-              "Санкт-Петербург"
-            ]
+            "maxLength": 200,
+            "title": "Text"
           },
           "lat": {
             "type": "number",
             "maximum": 90.0,
             "minimum": -90.0,
-            "title": "Lat",
-            "examples": [
-              59.9355
-            ]
+            "title": "Lat"
           },
           "lon": {
             "type": "number",
             "maximum": 180.0,
             "minimum": -180.0,
-            "title": "Lon",
-            "examples": [
-              30.3257
-            ]
+            "title": "Lon"
           },
-          "comment": {
+          "extra": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Comment",
-            "examples": [
-              "Код домофона 1234"
-            ]
+            "title": "Extra"
           }
         },
         "type": "object",
         "required": [
-          "street",
+          "text",
           "lat",
           "lon"
         ],
         "title": "Address",
-        "description": "Адрес с координатами. Используется как в pickup, так и в delivery."
+        "description": "Адрес. Поле text — человекочитаемая строка, lat/lon — координаты (обязательны)."
       },
       "ApproveRequest": {
         "properties": {
@@ -1497,16 +1479,16 @@
               "+79111234567"
             ]
           },
-          "pickup_address_short": {
+          "pickup_text": {
             "type": "string",
-            "title": "Pickup Address Short",
+            "title": "Pickup Text",
             "examples": [
               "Лиговский пр., д. 50"
             ]
           },
-          "delivery_address_short": {
+          "dropoff_text": {
             "type": "string",
-            "title": "Delivery Address Short",
+            "title": "Dropoff Text",
             "examples": [
               "Невский пр., д. 28"
             ]
@@ -1532,8 +1514,8 @@
           "status",
           "recipient_name",
           "recipient_phone",
-          "pickup_address_short",
-          "delivery_address_short",
+          "pickup_text",
+          "dropoff_text",
           "lat",
           "lon"
         ],
@@ -1567,10 +1549,10 @@
       },
       "CreateOrderRequest": {
         "properties": {
-          "pickup_address": {
+          "pickup": {
             "$ref": "#/components/schemas/Address"
           },
-          "delivery_address": {
+          "dropoff": {
             "$ref": "#/components/schemas/Address"
           },
           "parcel": {
@@ -1597,8 +1579,8 @@
         },
         "type": "object",
         "required": [
-          "pickup_address",
-          "delivery_address",
+          "pickup",
+          "dropoff",
           "parcel",
           "recipient"
         ],
@@ -1686,8 +1668,7 @@
             ]
           },
           "shift_status": {
-            "type": "string",
-            "title": "Shift Status",
+            "$ref": "#/components/schemas/ShiftStatus",
             "default": "off",
             "examples": [
               "off"
@@ -1776,8 +1757,7 @@
             ]
           },
           "role": {
-            "type": "string",
-            "title": "Role",
+            "$ref": "#/components/schemas/Role",
             "examples": [
               "client"
             ]
@@ -1864,19 +1844,7 @@
               "created"
             ]
           },
-          "pickup_address": {
-            "$ref": "#/components/schemas/Address"
-          },
-          "delivery_address": {
-            "$ref": "#/components/schemas/Address"
-          },
-          "parcel": {
-            "$ref": "#/components/schemas/Parcel"
-          },
-          "recipient": {
-            "$ref": "#/components/schemas/Recipient"
-          },
-          "courier_id": {
+          "client_id": {
             "anyOf": [
               {
                 "type": "integer"
@@ -1885,13 +1853,6 @@
                 "type": "null"
               }
             ],
-            "title": "Courier Id",
-            "examples": [
-              12
-            ]
-          },
-          "client_id": {
-            "type": "integer",
             "title": "Client Id",
             "examples": [
               1
@@ -1925,6 +1886,43 @@
               "SHOP-2050"
             ]
           },
+          "courier_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "pickup": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parcel": {
+            "$ref": "#/components/schemas/Parcel"
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Recipient"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
           "is_test": {
             "type": "boolean",
             "title": "Is Test",
@@ -1932,6 +1930,26 @@
             "examples": [
               false
             ]
+          },
+          "auto_assign_disabled": {
+            "type": "boolean",
+            "title": "Auto Assign Disabled",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
+          "expected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected At"
           },
           "created_at": {
             "type": "string",
@@ -1948,11 +1966,10 @@
         "required": [
           "id",
           "status",
-          "pickup_address",
-          "delivery_address",
+          "pickup",
+          "dropoff",
           "parcel",
           "recipient",
-          "client_id",
           "created_at",
           "updated_at"
         ],
@@ -1981,9 +1998,9 @@
               "Иван Иванов"
             ]
           },
-          "delivery_address_short": {
+          "dropoff_text": {
             "type": "string",
-            "title": "Delivery Address Short",
+            "title": "Dropoff Text",
             "examples": [
               "Невский пр., д. 28"
             ]
@@ -1999,7 +2016,7 @@
           "id",
           "status",
           "recipient_name",
-          "delivery_address_short",
+          "dropoff_text",
           "created_at"
         ],
         "title": "OrderShortResponse",
@@ -2015,8 +2032,7 @@
           "delivered",
           "cancelled"
         ],
-        "title": "OrderStatus",
-        "description": "Статус заказа (значения попадают в БД и в OpenAPI как строки)."
+        "title": "OrderStatus"
       },
       "OrderTrackResponse": {
         "properties": {
@@ -2243,10 +2259,10 @@
               "SHOP-2050"
             ]
           },
-          "pickup_address": {
+          "pickup": {
             "$ref": "#/components/schemas/Address"
           },
-          "delivery_address": {
+          "dropoff": {
             "$ref": "#/components/schemas/Address"
           },
           "parcel": {
@@ -2282,8 +2298,8 @@
         "type": "object",
         "required": [
           "external_id",
-          "pickup_address",
-          "delivery_address",
+          "pickup",
+          "dropoff",
           "parcel",
           "recipient"
         ],
@@ -2543,8 +2559,7 @@
             ]
           },
           "role": {
-            "type": "string",
-            "title": "Role",
+            "$ref": "#/components/schemas/Role",
             "default": "client",
             "examples": [
               "client"
@@ -2579,6 +2594,24 @@
         "title": "RejectRequest",
         "description": "Отклонение заявки курьера."
       },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "client",
+          "courier",
+          "admin"
+        ],
+        "title": "Role"
+      },
+      "ShiftStatus": {
+        "type": "string",
+        "enum": [
+          "free",
+          "busy",
+          "off"
+        ],
+        "title": "ShiftStatus"
+      },
       "StartShiftResponse": {
         "properties": {
           "courier_id": {
@@ -2589,8 +2622,7 @@
             ]
           },
           "shift_status": {
-            "type": "string",
-            "title": "Shift Status",
+            "$ref": "#/components/schemas/ShiftStatus",
             "default": "free",
             "examples": [
               "free"
@@ -2731,16 +2763,16 @@
       },
       "WarehouseUpdateRequest": {
         "properties": {
-          "warehouse_address": {
+          "warehouse": {
             "$ref": "#/components/schemas/Address"
           }
         },
         "type": "object",
         "required": [
-          "warehouse_address"
+          "warehouse"
         ],
         "title": "WarehouseUpdateRequest",
-        "description": "Обновление адреса склада по умолчанию."
+        "description": "Обновление адреса склада по умолчанию (Address из common.event_models)."
       },
       "WebhookUpdateRequest": {
         "properties": {

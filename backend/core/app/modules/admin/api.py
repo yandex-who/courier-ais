@@ -4,7 +4,7 @@
 """
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter
 
 from app.modules.admin.schemas import (
     ApproveRequest,

@@ -1,20 +1,19 @@
 """
-ORM-модели схемы core.
+ORM-модели сервиса core (схема `core`).
 
-Таблицы (6 шт., как требует постановка задачи):
+Таблицы (6 шт.):
     users           — все пользователи (клиент / курьер / админ)
     couriers        — профиль курьера (1:1 к users, role=courier)
     partners        — внешние ИС (интернет-магазины)
     orders          — заказы (единственный, кто меняет заказ — модуль orders)
     status_history  — журнал переходов статуса заказа
-    outbox_events   — outbox-паттерн для публикации событий в RabbitMQ
+    outbox_events   — outbox-паттерн (наследник OutboxEventMixin из common)
 
-Адреса, посылка и получатель хранятся как JSONB-колонки в orders (для v0).
-При необходимости в следующей итерации можно вынести в отдельные таблицы.
+Перечисления и контракты берём из common.enums и common.event_models —
+локальных копий НЕ заводим (правило: единый источник правды).
 """
 from __future__ import annotations
 
-import enum
 from datetime import datetime
 from typing import Any, Optional
 
@@ -26,61 +25,34 @@ from sqlalchemy import (
     Enum as SAEnum,
     ForeignKey,
     Integer,
-    JSON,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base
+from common.enums import Initiator, OrderStatus, Role, ShiftStatus
+from common.outbox import OutboxEventMixin
+
+from app.db.base import Base, CORE_SCHEMA
 
 
 # =====================================================================
-# Перечисления (строковые значения совпадают со статус-машиной)
+# Хелпер для SAEnum: храним значения (created), а не имена (CREATED).
+# values_callable=lambda e: [m.value for m in e]
 # =====================================================================
 
-class UserRole(str, enum.Enum):
-    CLIENT = "client"
-    COURIER = "courier"
-    ADMIN = "admin"
-
-
-class UserStatus(str, enum.Enum):
-    ACTIVE = "active"
-    BLOCKED = "blocked"
-    PENDING = "pending"  # для курьеров и партнёров — на модерации
-
-
-class CourierShiftStatus(str, enum.Enum):
-    OFF = "off"
-    FREE = "free"
-    BUSY = "busy"
-
-
-class PartnerStatus(str, enum.Enum):
-    PENDING = "pending"
-    ACTIVE = "active"
-    BLOCKED = "blocked"
-
-
-class OrderStatusDB(str, enum.Enum):
-    """Совпадает по строковым значениям с app.modules.orders.status_machine.OrderStatus."""
-    CREATED = "created"
-    ASSIGNED = "assigned"
-    PICKED_UP = "picked_up"
-    IN_TRANSIT = "in_transit"
-    DELIVERED = "delivered"
-    CANCELLED = "cancelled"
-
-
-class InitiatorType(str, enum.Enum):
-    CLIENT = "client"
-    COURIER = "courier"
-    PARTNER = "partner"
-    ADMIN = "admin"
-    SYSTEM = "system"
+def _enum(enum_cls) -> SAEnum:
+    """SAEnum с values_callable — в БД пишутся значения enum-а, не имена."""
+    return SAEnum(
+        enum_cls,
+        name=enum_cls.__name__.lower(),
+        values_callable=lambda e: [m.value for m in e],
+        schema=CORE_SCHEMA,
+    )
 
 
 # =====================================================================
@@ -92,23 +64,16 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("email", name="uq_users_email"),
         UniqueConstraint("phone", name="uq_users_phone"),
-        {"schema": "core"},
+        {"schema": CORE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str] = mapped_column(String(255), nullable=False)
     phone: Mapped[str] = mapped_column(String(20), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    role: Mapped[UserRole] = mapped_column(
-        SAEnum(UserRole, name="user_role", values_callable=lambda e: [m.value for m in e]),
-        nullable=False,
-    )
-    status: Mapped[UserStatus] = mapped_column(
-        SAEnum(UserStatus, name="user_status", values_callable=lambda e: [m.value for m in e]),
-        nullable=False,
-        default=UserStatus.ACTIVE,
-    )
+    role: Mapped[Role] = mapped_column(_enum(Role), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -132,22 +97,17 @@ class Courier(Base):
     __tablename__ = "couriers"
     __table_args__ = (
         UniqueConstraint("user_id", name="uq_couriers_user_id"),
-        {"schema": "core"},
+        {"schema": CORE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
         ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
     )
-    shift_status: Mapped[CourierShiftStatus] = mapped_column(
-        SAEnum(
-            CourierShiftStatus,
-            name="courier_shift_status",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-        default=CourierShiftStatus.OFF,
+    shift_status: Mapped[ShiftStatus] = mapped_column(
+        _enum(ShiftStatus), nullable=False, default=ShiftStatus.OFF
     )
+    vehicle_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     max_active_orders: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     current_lat: Mapped[Optional[float]] = mapped_column(nullable=True)
     current_lon: Mapped[Optional[float]] = mapped_column(nullable=True)
@@ -172,22 +132,14 @@ class Partner(Base):
     __tablename__ = "partners"
     __table_args__ = (
         UniqueConstraint("api_key", name="uq_partners_api_key"),
-        {"schema": "core"},
+        {"schema": CORE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     api_key: Mapped[str] = mapped_column(String(64), nullable=False)  # hash в реале
-    status: Mapped[PartnerStatus] = mapped_column(
-        SAEnum(
-            PartnerStatus,
-            name="partner_status",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-        default=PartnerStatus.PENDING,
-    )
-    default_warehouse_address: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    default_warehouse: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     webhook_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -206,23 +158,26 @@ class Partner(Base):
 
 class Order(Base):
     """
-    Заказ. Адреса, посылка и получатель — JSONB (для v0).
-    Сложные поля (адрес, посылка, получатель) — отдельные JSONB-колонки,
-    в которых лежат словари со структурой, описанной в Pydantic-схемах
-    (Address / Parcel / Recipient).
+    Заказ. Сложные поля (адрес, получатель, посылка) — JSONB-колонки,
+    структура которых соответствует Pydantic-схемам из common.event_models
+    (Address) и app.modules.orders.schemas (Parcel, Recipient).
+
+    ВАЖНО: ровно один источник заказа — либо client_id, либо partner_id
+    (CHECK num_nonnulls(client_id, partner_id) = 1).
     """
     __tablename__ = "orders"
     __table_args__ = (
-        # У партнёрского заказа внешний номер должен быть уникален в рамках партнёра.
+        # Внешний номер должен быть уникален в рамках партнёра.
         UniqueConstraint("partner_id", "external_id", name="uq_orders_partner_external"),
+        # Ровно один источник: клиент ИЛИ партнёр.
         CheckConstraint(
-            "client_id IS NOT NULL OR partner_id IS NOT NULL",
-            name="ck_orders_has_source",
+            "num_nonnulls(client_id, partner_id) = 1",
+            name="orders_has_exactly_one_source",
         ),
-        {"schema": "core"},
+        {"schema": CORE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     client_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("core.users.id", ondelete="SET NULL"), nullable=True
     )
@@ -234,24 +189,23 @@ class Order(Base):
     )
     external_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
-    status: Mapped[OrderStatusDB] = mapped_column(
-        SAEnum(
-            OrderStatusDB,
-            name="order_status",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-        default=OrderStatusDB.CREATED,
+    status: Mapped[OrderStatus] = mapped_column(
+        _enum(OrderStatus), nullable=False, default=OrderStatus.CREATED
     )
 
-    # Сложные поля как JSONB (v0). При необходимости вынести в отдельные таблицы.
-    pickup_address: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    delivery_address: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    parcel: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    recipient: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    # Снимок адресов/посылки/получателя (JSONB).
+    # Адрес — common.event_models.Address: {text, lat, lon, extra}
+    pickup: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    dropoff: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    parcel: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    recipient: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_assign_disabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    expected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Оптимистичная блокировка для безопасного обновления статуса.
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -266,6 +220,10 @@ class Order(Base):
         nullable=False,
     )
 
+    history: Mapped[list["StatusHistory"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan"
+    )
+
 
 # =====================================================================
 # status_history
@@ -274,62 +232,33 @@ class Order(Base):
 class StatusHistory(Base):
     """Журнал переходов статуса заказа (для аудита и аналитики)."""
     __tablename__ = "status_history"
-    __table_args__ = ({"schema": "core"},)
+    __table_args__ = ({"schema": CORE_SCHEMA},)
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     order_id: Mapped[int] = mapped_column(
         ForeignKey("core.orders.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    from_status: Mapped[Optional[OrderStatusDB]] = mapped_column(
-        SAEnum(
-            OrderStatusDB,
-            name="order_status",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=True,
-    )
-    to_status: Mapped[OrderStatusDB] = mapped_column(
-        SAEnum(
-            OrderStatusDB,
-            name="order_status",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-    )
-    initiator_type: Mapped[InitiatorType] = mapped_column(
-        SAEnum(
-            InitiatorType,
-            name="initiator_type",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-    )
+    from_status: Mapped[Optional[OrderStatus]] = mapped_column(_enum(OrderStatus), nullable=True)
+    to_status: Mapped[OrderStatus] = mapped_column(_enum(OrderStatus), nullable=False)
+    initiator: Mapped[Initiator] = mapped_column(_enum(Initiator), nullable=False)
     initiator_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    order: Mapped["Order"] = relationship(back_populates="history")
+
 
 # =====================================================================
-# outbox_events
+# outbox_events — наследник OutboxEventMixin из common
 # =====================================================================
 
-class OutboxEvent(Base):
+class OutboxEvent(Base, OutboxEventMixin):
     """
     Outbox-паттерн: события, которые надо опубликовать в RabbitMQ.
-    Воркер читает записи с published_at IS NULL, публикует и ставит published_at.
+    Все колонки даёт OutboxEventMixin (id, event_id, event_type, payload,
+    created_at, published_at). Лишних полей не добавляем.
     """
     __tablename__ = "outbox_events"
-    __table_args__ = ({"schema": "core"},)
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    aggregate_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    published_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True, index=True
-    )
+    __table_args__ = ({"schema": CORE_SCHEMA},)

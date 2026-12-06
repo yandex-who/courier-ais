@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
-from app.modules.orders.status_machine import OrderStatus
+from common.enums import OrderStatus
 from app.modules.partners.schemas import (
     PartnerBatchCreateRequest,
     PartnerBatchCreateResponse,
@@ -111,5 +111,5 @@ def update_warehouse(
 ) -> dict:
     return {
         "status": "ok",
-        "warehouse_address": req.warehouse_address.model_dump(),
+        "warehouse": req.warehouse.model_dump(),
     }

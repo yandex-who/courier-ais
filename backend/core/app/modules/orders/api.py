@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, status
 
+from common.enums import OrderStatus
+from common.event_models import Address
 from app.modules.orders.schemas import (
-    Address,
     CancelOrderRequest,
     CreateOrderRequest,
     OrderListResponse,
@@ -17,7 +18,6 @@ from app.modules.orders.schemas import (
     Parcel,
     Recipient,
 )
-from app.modules.orders.status_machine import OrderStatus
 
 router = APIRouter(prefix="/v1/orders", tags=["orders"])
 
@@ -31,23 +31,18 @@ def _example_order(order_id: int = 1050) -> OrderResponse:
     return OrderResponse(
         id=order_id,
         status=OrderStatus.CREATED,
-        pickup_address=Address(
-            street="Лиговский пр., д. 50",
-            lat=59.9200,
-            lon=30.3600,
-        ),
-        delivery_address=Address(
-            street="Невский пр., д. 28",
-            lat=59.9355,
-            lon=30.3257,
-        ),
-        parcel=Parcel(weight_kg=2.5, length_cm=30, width_cm=20, height_cm=15, fragile=False),
-        recipient=Recipient(name="Иван Иванов", phone="+79111234567"),
-        courier_id=None,
         client_id=1,
         partner_id=None,
         external_id=None,
+        courier_id=None,
+        pickup=Address(text="Лиговский пр., д. 50", lat=59.9200, lon=30.3600),
+        dropoff=Address(text="Невский пр., д. 28", lat=59.9355, lon=30.3257, extra="подъезд 3, этаж 4"),
+        parcel=Parcel(weight_kg=2.5, length_cm=30, width_cm=20, height_cm=15, fragile=False),
+        recipient=Recipient(name="Иван Иванов", phone="+79111234567"),
+        comment=None,
         is_test=False,
+        auto_assign_disabled=False,
+        expected_at=None,
         created_at=_now(),
         updated_at=_now(),
     )
