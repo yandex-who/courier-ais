@@ -1,39 +1,56 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import delete, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.base import Base
 from app.models import Route, Stop
 
 
 async def save_route(route: Route, session: AsyncSession) -> Route:
-    # Ищем существующий маршрут курьера
-    existing = await session.execute(
-        select(Route)
-        .where(Route.courier_id == route.courier_id)
-        .options(selectinload(Route.stops))
+    values = {
+        "courier_id": route.courier_id,
+        "distance_km": route.distance_km,
+        "duration_min": route.duration_min,
+        "degraded": route.degraded,
+        "built_at": route.built_at or datetime.now(timezone.utc),
+    }
+
+    stmt = (
+        pg_insert(Route)
+        .values(**values)
+        .on_conflict_do_update(
+            index_elements=[Route.courier_id],
+            set_={key: value for key, value in values.items() if key != "courier_id"},
+        )
+        .returning(Route.id)
     )
-    existing_route = existing.scalar_one_or_none()
+    route_id = (await session.execute(stmt)).scalar_one()
 
-    if existing_route:
-        existing_route.distance_km = route.distance_km
-        existing_route.duration_min = route.duration_min
-        existing_route.degraded = route.degraded
-        existing_route.built_at = route.built_at
+    # Остановки маршрута заменяем целиком.
+    await session.execute(delete(Stop).where(Stop.route_id == route_id))
 
-        existing_route.stops.clear()
+    stop_rows = [
+        {
+            "route_id": route_id,
+            "order_id": stop.order_id,
+            "stop_type": stop.stop_type,
+            "seq": stop.seq,
+            "address_text": stop.address_text,
+            "lat": stop.lat,
+            "lon": stop.lon,
+            "planned_at": stop.planned_at,
+        }
+        for stop in route.stops
+    ]
+    if stop_rows:
+        await session.execute(insert(Stop), stop_rows)
 
-        for stop in route.stops:
-            existing_route.stops.append(stop)
-        route = existing_route
-    else:
-        session.add(route)
-
-    await session.flush()
+    route.id = route_id
     return route
 
 

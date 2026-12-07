@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -38,7 +39,8 @@ class YandexGeocoderClient:
     async def _ensure_clients(self) -> None:
         if self._http is None:
             self._http = httpx.AsyncClient(timeout=self.TIMEOUT)
-        if self._redis is None:
+        # Кэш опционален: без REDIS_URL геокодер продолжает работать без кэша.
+        if self._redis is None and REDIS_URL:
             self._redis = redis.from_url(REDIS_URL, decode_responses=True)
 
     async def close(self) -> None:
@@ -96,7 +98,7 @@ class YandexGeocoderClient:
         except Exception as e:
             log.warning("Redis setex error: %s", e)
 
-    def _haversine_fallback(self, address: str) -> GeoPoint:
+    def _haversine_fallback(self) -> GeoPoint:
         # центр СПб дефолтные координаты
         return GeoPoint(
             lat=59.9343,
@@ -120,19 +122,22 @@ class YandexGeocoderClient:
 
         if YANDEX_GEOCODER_KEY:
             try:
-                resp = await self._http.get(
-                    self.BASE_URL,
-                    params={
-                        "apikey": YANDEX_GEOCODER_KEY,
-                        "geocode": address,
-                        "format": "json",
-                        "results": 1,
-                        "lang": "ru_RU",
-                    },
+                resp = await asyncio.wait_for(
+                    self._http.get(
+                        self.BASE_URL,
+                        params={
+                            "apikey": YANDEX_GEOCODER_KEY,
+                            "geocode": address,
+                            "format": "json",
+                            "results": 1,
+                            "lang": "ru_RU",
+                        },
+                    ),
+                    timeout=3.0,
                 )
                 if resp.status_code == 429:
                     log.warning("Yandex 429 rate limit for %s", address)
-                    return self._haversine_fallback(address)
+                    return self._haversine_fallback()
 
                 resp.raise_for_status()
                 data = resp.json()
@@ -157,7 +162,7 @@ class YandexGeocoderClient:
 
                 log.warning("Yandex returned empty result for %s", address)
 
-            except httpx.TimeoutException:
+            except (httpx.TimeoutException, asyncio.TimeoutError):
                 log.warning("Yandex timeout for %s", address)
             except httpx.HTTPStatusError as e:
                 log.warning("Yandex HTTP error %s for %s", e.response.status_code, address)
@@ -166,7 +171,7 @@ class YandexGeocoderClient:
         else:
             log.debug("No Yandex key, using fallback for %s", address)
 
-        fallback = self._haversine_fallback(address)
+        fallback = self._haversine_fallback()
         return fallback
 
 

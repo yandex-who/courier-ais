@@ -131,9 +131,11 @@ async def save_route(
         distance_km=route_resp.distance_km,
         duration_min=route_resp.duration_min,
         degraded=route_resp.degraded,
+        built_at=datetime.now(timezone.utc),
         stops=stops,
     )
     await repo_save_route(route_obj, session)
+    await session.commit()
 
     return route_resp
 
