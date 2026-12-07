@@ -11,6 +11,8 @@ dependencies = [
     "aio-pika>=9.4",
     "sqlalchemy[asyncio]>=2.1.9",
     "psycopg[binary]>=3.3.9",
+    "asyncpg>=0.29",
     "alembic>=1.20.1",
     "pyjwt>=2.15.1",
+    "redis>=5.0",
 ]

@@ -3,10 +3,8 @@ from datetime import datetime
 from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, SmallInteger, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from common.db import make_base
+from app.db.base import Base, DISPATCH_SCHEMA
 from common.outbox import ProcessedEventMixin
-
-Base = make_base("dispatch")
 
 
 class ProcessedEvent(ProcessedEventMixin, Base):
