@@ -4,7 +4,7 @@ Revision ID: 0001_create_core_schema
 Revises:
 Create Date: 2026-12-06 00:00:00.000000
 
-Создаёт схему core и все 6 таблиц:
+Создаёт все 6 таблиц в схеме core (саму схему создаёт deploy/postgres/init.sh):
     users, couriers, partners, orders, status_history, outbox_events
 
 Первая миграция. Все enum-типы создаются в схеме core.
@@ -28,12 +28,19 @@ depends_on: Union[str, Sequence[str], None] = None
 # ---------------------------------------------------------------------
 
 def _enum_create(name: str, values: list[str]) -> None:
-    quoted_values = ", ".join(sa.literal(v) for v in values)
+    # Значения — статические константы из кода, поэтому подставляем их в SQL напрямую.
+    quoted_values = ", ".join(f"'{v}'" for v in values)
     op.execute(f'CREATE TYPE core."{name}" AS ENUM ({quoted_values})')
 
 
 def _enum_drop(name: str) -> None:
     op.execute(f'DROP TYPE core."{name}"')
+
+
+def _enum_type(name: str) -> postgresql.ENUM:
+    """Тип для колонки: enum уже создан _enum_create, повторно не создаём."""
+    values = next(values for enum_name, values in _ENUMS if enum_name == name)
+    return postgresql.ENUM(*values, name=name, schema="core", create_type=False)
 
 
 # Имена enum-ов: lowercase-имя-класса, значения совпадают с common.enums.
@@ -46,8 +53,7 @@ _ENUMS = [
 
 
 def upgrade() -> None:
-    # 1. Создать схему.
-    op.execute("CREATE SCHEMA IF NOT EXISTS core")
+    # 1. Схему core создаёт deploy/postgres/init.sh (у роли нет CREATE на всю БД).
 
     # 2. Создать enum-типы в схеме core.
     for name, values in _ENUMS:
@@ -61,7 +67,7 @@ def upgrade() -> None:
         sa.Column("email", sa.String(255), nullable=False),
         sa.Column("phone", sa.String(20), nullable=False),
         sa.Column("password_hash", sa.String(255), nullable=False),
-        sa.Column("role", sa.Enum(name="role", schema="core"), nullable=False),
+        sa.Column("role", _enum_type("role"), nullable=False),
         sa.Column("status", sa.String(20), nullable=False, server_default="active"),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -76,7 +82,7 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
         sa.Column("user_id", sa.BigInteger(),
                   sa.ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("shift_status", sa.Enum(name="shiftstatus", schema="core"),
+        sa.Column("shift_status", _enum_type("shiftstatus"),
                   nullable=False, server_default="off"),
         sa.Column("vehicle_type", sa.String(20), nullable=True),
         sa.Column("max_active_orders", sa.Integer(), nullable=False, server_default="3"),
@@ -114,7 +120,7 @@ def upgrade() -> None:
         sa.Column("partner_id", sa.BigInteger(),
                   sa.ForeignKey("core.partners.id", ondelete="SET NULL"), nullable=True),
         sa.Column("external_id", sa.String(100), nullable=True),
-        sa.Column("status", sa.Enum(name="orderstatus", schema="core"),
+        sa.Column("status", _enum_type("orderstatus"),
                   nullable=False, server_default="created"),
         sa.Column("pickup", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("dropoff", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
@@ -145,9 +151,9 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
         sa.Column("order_id", sa.BigInteger(),
                   sa.ForeignKey("core.orders.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("from_status", sa.Enum(name="orderstatus", schema="core"), nullable=True),
-        sa.Column("to_status", sa.Enum(name="orderstatus", schema="core"), nullable=False),
-        sa.Column("initiator", sa.Enum(name="initiator", schema="core"), nullable=False),
+        sa.Column("from_status", _enum_type("orderstatus"), nullable=True),
+        sa.Column("to_status", _enum_type("orderstatus"), nullable=False),
+        sa.Column("initiator", _enum_type("initiator"), nullable=False),
         sa.Column("initiator_id", sa.BigInteger(), nullable=True),
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),

@@ -12,18 +12,19 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /srv
 
-# 1. Установить зависимости (без dev-группы — alembic в основных deps).
-#    uv.lock фиксирует точные версии.
-COPY core/pyproject.toml core/uv.lock ./
-RUN uv sync --frozen --no-dev
+# 1. Корневые манифесты workspace + манифест только этого сервиса.
+#    uv.lock фиксирует точные версии, --package ставит зависимости только core.
+COPY pyproject.toml uv.lock ./
+COPY backend/core/pyproject.toml ./backend/core/
+RUN uv sync --frozen --no-dev --package core
 
 # 2. Скопировать исходники common и core/app.
-COPY common ./common
-COPY core/app ./app
+COPY backend/common ./common
+COPY backend/core/app ./app
 
 # 3. Скопировать Alembic: конфиг и папку migrations/versions.
-COPY core/alembic.ini ./alembic.ini
-COPY core/alembic ./alembic
+COPY backend/core/alembic.ini ./alembic.ini
+COPY backend/core/alembic ./alembic
 
 EXPOSE 8000
 
