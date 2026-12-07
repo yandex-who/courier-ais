@@ -3,9 +3,7 @@ from datetime import datetime
 from sqlalchemy import BigInteger, DateTime, Float
 from sqlalchemy.orm import Mapped, mapped_column
 
-from common.db import make_base
-
-Base = make_base("tracking")
+from app.db.base import Base, TRACKING_SCHEMA
 
 
 class TrackPoint(Base):
