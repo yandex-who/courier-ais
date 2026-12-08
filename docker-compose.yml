@@ -17,8 +17,11 @@ services:
 
   core:
     build:
-      context: ./backend
-      dockerfile: core/Dockerfile
+      context: .
+      dockerfile: backend/core/Dockerfile
+      # В этой среде у default bridge нет выхода в интернет, а сборке нужен PyPI.
+      # host-сеть при сборке использует сеть хоста (на runtime не влияет).
+      network: host
     environment:
       DATABASE_URL: postgresql+psycopg://core_user:${CORE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
@@ -26,6 +29,8 @@ services:
       DISPATCH_URL: http://dispatch:8000
       TRACKING_URL: http://tracking:8000
       JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,19 +47,25 @@ services:
 
   dispatch:
     build:
-      context: ./backend
-      dockerfile: dispatch/Dockerfile
+      context: .
+      dockerfile: backend/dispatch/Dockerfile
+      network: host
     environment:
       DATABASE_URL: postgresql+psycopg://dispatch_user:${DISPATCH_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      REDIS_URL: redis://redis:6379/0
       CORE_URL: http://core:8000
-      YANDEX_MAPS_API_KEY: ${YANDEX_MAPS_API_KEY:-}
+      YANDEX_GEOCODER_KEY: ${YANDEX_GEOCODER_KEY:-}
       JWT_SECRET: ${JWT_SECRET}
       TRACKING_URL: http://tracking:8000
+    ports:
+      - "127.0.0.1:8001:8000"
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
@@ -65,14 +76,17 @@ services:
 
   tracking:
     build:
-      context: ./backend
-      dockerfile: tracking/Dockerfile
+      context: .
+      dockerfile: backend/tracking/Dockerfile
+      network: host
     environment:
       DATABASE_URL: postgresql+psycopg://tracking_user:${TRACKING_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       REDIS_URL: redis://redis:6379/1
       CORE_URL: http://core:8000
       JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "127.0.0.1:8002:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,8 +103,9 @@ services:
 
   notify:
     build:
-      context: ./backend
-      dockerfile: notify/Dockerfile
+      context: .
+      dockerfile: backend/notify/Dockerfile
+      network: host
     environment:
       DATABASE_URL: postgresql+psycopg://notify_user:${NOTIFY_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/

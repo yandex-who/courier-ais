@@ -1,0 +1,27 @@
+# Контекст сборки backend-образов — корень репозитория (uv workspace).
+# Внутрь образов попадают только явно скопированные файлы, поэтому всё,
+# что не нужно для `uv sync` и запуска сервисов, исключаем — сборка быстрее.
+
+.git
+.gitignore
+.idea
+.venv
+.pytest_cache
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/tests
+.env
+.env.*
+
+# Не участвуют в сборке backend-образов
+mobile
+admin-web
+docs
+tools
+scripts
+stylesheets
+tests
+deploy
+README.md
+CONTRIBUTING.md

@@ -13,10 +13,11 @@ from pathlib import Path
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-# Добавить parent (backend/) в sys.path, чтобы видеть пакеты app и common.
+# Добавить корень сервиса (там, где лежат app/ и common/) в sys.path.
+# В Docker это /srv, локально — backend/core.
 THIS_DIR = Path(__file__).resolve().parent
-BACKEND_DIR = THIS_DIR.parents[1]  # backend/core/.. = backend/
-sys.path.insert(0, str(BACKEND_DIR))
+SERVICE_DIR = THIS_DIR.parent
+sys.path.insert(0, str(SERVICE_DIR))
 
 # Импортировать Base и все модели (важно для autogenerate).
 from app.db.base import Base  # noqa: E402
@@ -54,7 +55,8 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Запуск миграций в онлайн-режиме (с подключением к БД)."""
-    # Сначала убедимся, что схема core существует.
+    # Схему core создаёт deploy/postgres/init.sh. Здесь её не создаём:
+    # у роли core_user нет CREATE на всю БД (и не должно быть).
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
@@ -62,11 +64,6 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        # Создать схему core, если её нет.
-        from sqlalchemy import text
-        connection.execute(text("CREATE SCHEMA IF NOT EXISTS core"))
-        connection.commit()
-
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
