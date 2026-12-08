@@ -9,7 +9,7 @@ import OrderScreen from "./src/screens/OrderScreen";
 export type RootStackParamList = {
   Login: undefined;
   Orders: undefined;
-  Order: { id: string };
+  Order: { id: number };
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
