@@ -1,0 +1,285 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.12"
+  UV_VERSION: "0.11.x"
+  NODE_VERSION: "22"
+
+jobs:
+  changes:
+    name: Что изменилось
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      infra: ${{ steps.filter.outputs.infra }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+      admin: ${{ steps.filter.outputs.admin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # dorny/paths-filter сравнивает коммиты и на push
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - '.github/workflows/ci.yml'
+            infra:
+              - 'docker-compose.yml'
+              - 'docker-compose.ci.yml'
+              - 'deploy/**'
+              - 'backend/**'
+              - '.env.example'
+              - '.github/workflows/ci.yml'
+            mobile:
+              - 'mobile/**'
+              - '.github/workflows/ci.yml'
+            admin:
+              - 'admin-web/**'
+              - '.github/workflows/ci.yml'
+
+  lint:
+    name: Секреты и .env
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # для поиска секретов по истории
+
+      - name: В репозитории нет файлов .env
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.[a-z]+)?$' | grep -v '\.env\.example$'; then
+            echo "::error::В репозиторий попал файл .env, удалите его из индекса (git rm --cached)"
+            exit 1
+          fi
+
+      - name: Поиск секретов (gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
+            detect --source /repo --no-banner --redact --verbose
+
+  backend:
+    name: Backend (${{ matrix.service }})
+    needs: changes
+    # Ручной запуск проверяет всё: у workflow_dispatch нет «изменённых файлов»
+    if: needs.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [core, dispatch, tracking, notify]
+    defaults:
+      run:
+        working-directory: backend/${{ matrix.service }}
+    env:
+      # common лежит рядом с сервисами и в образ копируется как папка, поэтому путь задаётся так
+      PYTHONPATH: ${{ github.workspace }}/backend
+      # Значения-пустышки: приложение читает их при импорте, подключения к БД и брокеру не будет
+      DATABASE_URL: postgresql+psycopg://user:pass@localhost:5432/db
+      RABBITMQ_URL: amqp://guest:guest@localhost:5672/
+      REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET: ci-only-secret-ci-only-secret-ci-only-secret
+      CORE_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # Ловит ситуацию «поменяли pyproject.toml, а uv.lock не обновили»: в Docker сборка упала бы
+      - name: uv.lock соответствует pyproject.toml
+        run: uv lock --check
+
+      # Ставим ровно то, что попадёт в образ (без dev-группы)
+      - name: Установка зависимостей как в Docker-образе
+        run: uv sync --frozen --no-dev
+
+      # Ловит «common импортирует пакет, которого нет в зависимостях сервиса» (было с greenlet и asyncpg)
+      - name: Общий код (common) импортируется с зависимостями сервиса
+        run: |
+          uv run --frozen --no-dev python -c "
+          import common.config, common.enums, common.events, common.geo, common.security
+          import common.auth_deps, common.event_models, common.db, common.outbox
+          import common.messaging, common.alembic_env
+          print('common: ok')"
+
+      - name: Приложение импортируется
+        run: |
+          uv run --frozen --no-dev python -c "import app.main; print('app.main imported')"
+
+      - name: Тесты common
+        run: uv run --frozen --no-dev --with pytest pytest ../common/tests -q
+
+      - name: Тесты сервиса
+        run: |
+          if [ -d tests ]; then
+            uv run --frozen --no-dev --with pytest --with pytest-asyncio pytest tests -q
+          else
+            echo "В сервисе пока нет tests/: пропускаем"
+          fi
+
+  compose:
+    name: Docker Compose (сборка и запуск)
+    needs: changes
+    if: needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: courier-ci
+      # Базовый compose + CI-оверрайд с кэшем слоёв Docker.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+      SERVICES: "postgres redis rabbitmq core dispatch tracking notify nginx"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Подготовка .env
+        run: |
+          cp .env.example .env
+          # значения для CI: в приватный .env попадают только пустышки, реальных секретов тут нет
+          sed -i '/^JWT_SECRET=/d;/^HTTP_PORT=/d' .env
+          {
+            echo "JWT_SECRET=ci-$(openssl rand -hex 24)"
+            echo "HTTP_PORT=8080"
+          } >> .env
+          for v in POSTGRES_PASSWORD CORE_DB_PASSWORD DISPATCH_DB_PASSWORD TRACKING_DB_PASSWORD NOTIFY_DB_PASSWORD RABBITMQ_PASSWORD; do
+            sed -i "/^$v=/d" .env
+            echo "$v=ci-$(openssl rand -hex 12)" >> .env
+          done
+
+      - name: Конфигурация compose валидна
+        run: docker compose config -q
+
+      - name: Сборка образов
+        run: docker compose build --pull
+
+      # --wait ждёт healthcheck у всех сервисов. Если миграция упала и контейнер
+      # перезапускается по кругу, этот шаг покраснеет.
+      - name: Запуск стека
+        run: |
+          read -r -a services <<< "$SERVICES"
+          docker compose up -d --wait --wait-timeout 240 "${services[@]}"
+
+      - name: Миграции применены (по таблице на схему) и у каждого сервиса одна голова
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          for schema in core dispatch tracking notify; do
+            n=$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc \
+              "select count(*) from information_schema.tables where table_schema='$schema' and table_name <> 'alembic_version'")
+            echo "$schema: таблиц $n"
+            [ "$n" -gt 0 ] || { echo "::error::В схеме $schema нет таблиц: миграции не применились"; exit 1; }
+          done
+          for svc in core dispatch tracking notify; do
+            heads=$(docker compose exec -T "$svc" alembic heads | grep -c '(head)' || true)
+            [ "$heads" -eq 1 ] || { echo "::error::У $svc $heads голов Alembic, нужна ровно одна (слияние веток миграций)"; exit 1; }
+          done
+
+      - name: Nginx (конфиг валиден, /health отвечает через шлюз)
+        run: |
+          docker compose exec -T nginx nginx -t
+          curl --fail --silent --show-error --retry 5 --retry-delay 2 http://localhost:8080/health
+
+      - name: Внутренние ручки снаружи недоступны
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/internal/anything)
+          [ "$code" = "404" ] || { echo "::error::/internal/* должен отвечать 404 через Nginx, а ответил $code"; exit 1; }
+
+      - name: Логи при падении
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Остановка стека
+        if: always()
+        run: docker compose down -v --remove-orphans
+
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: Frontend (${{ matrix.project }})
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true' || needs.changes.outputs.admin == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [mobile, admin-web]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Пока в папке нет приложения, проект пропускается и проверка остаётся зелёной
+      - name: Есть ли package.json
+        id: has
+        working-directory: .
+        run: |
+          if [ -f "${{ matrix.project }}/package.json" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@v4
+        if: steps.has.outputs.yes == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
+
+      - name: Установка по lock-файлу
+        if: steps.has.outputs.yes == 'true'
+        run: npm ci
+
+      - name: Типы (tsc)
+        if: steps.has.outputs.yes == 'true'
+        run: npx tsc --noEmit
+
+      - name: Линтер
+        if: steps.has.outputs.yes == 'true'
+        run: npm run lint --if-present
+
+      - name: Тесты
+        if: steps.has.outputs.yes == 'true'
+        run: npm test --if-present
+
+      - name: Сборка
+        if: steps.has.outputs.yes == 'true' && matrix.project == 'admin-web'
+        run: npm run build --if-present
+
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [changes, lint, backend, compose, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Свод результатов
+        run: |
+          echo '${{ toJSON(needs) }}'
+          if [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] || [ "${{ contains(needs.*.result, 'cancelled') }}" = "true" ]; then
+            echo "::error::Одна из проверок не прошла"
+            exit 1
+          fi

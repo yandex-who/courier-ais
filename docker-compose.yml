@@ -19,9 +19,9 @@ services:
     build:
       context: .
       dockerfile: backend/core/Dockerfile
-      # В этой среде у default bridge нет выхода в интернет, а сборке нужен PyPI.
-      # host-сеть при сборке использует сеть хоста (на runtime не влияет).
-      network: host
+      # Локально default bridge может не иметь выхода в интернет, поэтому
+      # BUILD_NETWORK=host в .env. В CI используется значение по умолчанию.
+      network: ${BUILD_NETWORK:-default}
     environment:
       DATABASE_URL: postgresql+psycopg://core_user:${CORE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
@@ -49,7 +49,7 @@ services:
     build:
       context: .
       dockerfile: backend/dispatch/Dockerfile
-      network: host
+      network: ${BUILD_NETWORK:-default}
     environment:
       DATABASE_URL: postgresql+psycopg://dispatch_user:${DISPATCH_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
@@ -78,7 +78,7 @@ services:
     build:
       context: .
       dockerfile: backend/tracking/Dockerfile
-      network: host
+      network: ${BUILD_NETWORK:-default}
     environment:
       DATABASE_URL: postgresql+psycopg://tracking_user:${TRACKING_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
@@ -105,7 +105,7 @@ services:
     build:
       context: .
       dockerfile: backend/notify/Dockerfile
-      network: host
+      network: ${BUILD_NETWORK:-default}
     environment:
       DATABASE_URL: postgresql+psycopg://notify_user:${NOTIFY_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/

@@ -1,0 +1,24 @@
+# Оверрайд только для CI: кэш слоёв Docker между запусками GitHub Actions.
+# Подключается через COMPOSE_FILE в .github/workflows/ci.yml.
+# scope у каждого сервиса свой: иначе параллельные сборки пишут в один и тот же
+# кэш GitHub Actions и могут мешать друг другу.
+services:
+  core:
+    build:
+      cache_from: ["type=gha,scope=core"]
+      cache_to: ["type=gha,mode=max,scope=core"]
+
+  dispatch:
+    build:
+      cache_from: ["type=gha,scope=dispatch"]
+      cache_to: ["type=gha,mode=max,scope=dispatch"]
+
+  tracking:
+    build:
+      cache_from: ["type=gha,scope=tracking"]
+      cache_to: ["type=gha,mode=max,scope=tracking"]
+
+  notify:
+    build:
+      cache_from: ["type=gha,scope=notify"]
+      cache_to: ["type=gha,mode=max,scope=notify"]
