@@ -7,13 +7,13 @@ import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.config import REDIS_URL
+from common.constants import MAX_CLOCK_SKEW_SECONDS
 
 from app.modules.ingest.repository import upsert_points
 from app.modules.ingest.schemas import TrackPointIn, TrackPointBatchIn, TrackPointBatchResult
 
 
 POSITION_TTL_SECONDS = 120
-MAX_FUTURE_DRIFT_SECONDS = 60
 
 
 async def _get_redis() -> redis.Redis:
@@ -26,7 +26,7 @@ def _position_key(courier_id: int) -> str:
 
 def _validate_point(point: TrackPointIn, now: datetime) -> None:
     # recorded_at не в будущем (с допуском на дрифт часов)
-    if point.recorded_at > now + timedelta(seconds=MAX_FUTURE_DRIFT_SECONDS):
+    if point.recorded_at > now + timedelta(seconds=MAX_CLOCK_SKEW_SECONDS):
         raise ValueError(f"recorded_at в будущем: {point.recorded_at.isoformat()}")
 
 

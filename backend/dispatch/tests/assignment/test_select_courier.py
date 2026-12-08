@@ -153,10 +153,10 @@ class TestSelectCourier:
         assert courier_id == 2
         assert degraded is False
 
-    def test_filters_future_position(self):
-        """last_position_at в будущем → пропускается."""
+    def test_filters_future_position_beyond_skew(self):
+        """Позиция из будущего дальше допуска рассинхрона часов → пропускается."""
         now = self.make_now()
-        future = now + timedelta(minutes=1)
+        future = now + timedelta(seconds=61)
 
         candidates = [
             self.make_candidate(1, 59.93, 30.33, last_position_at=future),
@@ -171,6 +171,45 @@ class TestSelectCourier:
             now=now,
         )
         assert courier_id == 2
+        assert degraded is False
+
+    def test_accepts_slightly_future_position(self):
+        """Небольшой рассинхрон часов (+10 с) не мешает назначению."""
+        now = self.make_now()
+        slightly_future = now + timedelta(seconds=10)
+
+        candidates = [
+            self.make_candidate(1, 59.93, 30.33, last_position_at=slightly_future),
+        ]
+        courier_id, dist, degraded = select_courier(
+            candidates=candidates,
+            pickup_lat=59.93,
+            pickup_lon=30.33,
+            is_test=False,
+            auto_assign_disabled=False,
+            now=now,
+        )
+        assert courier_id == 1
+        assert dist == 0.0
+        assert degraded is False
+
+    def test_accepts_position_at_skew_boundary(self):
+        """Ровно +60 с — ещё в пределах допуска."""
+        now = self.make_now()
+        future = now + timedelta(seconds=60)
+
+        candidates = [
+            self.make_candidate(1, 59.93, 30.33, last_position_at=future),
+        ]
+        courier_id, dist, degraded = select_courier(
+            candidates=candidates,
+            pickup_lat=59.93,
+            pickup_lon=30.33,
+            is_test=False,
+            auto_assign_disabled=False,
+            now=now,
+        )
+        assert courier_id == 1
         assert degraded is False
 
     def test_all_filtered_out_returns_none_not_degraded(self):

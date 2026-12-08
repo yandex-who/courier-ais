@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.constants import MAX_CLOCK_SKEW_SECONDS
 from common.geo import haversine_km
 
 from app.modules.assignment.repository import get_available_couriers
@@ -54,7 +55,12 @@ def select_courier(
 
         position_age = now - position_time
 
-        if position_age < timedelta(0) or position_age > max_age:
+        # Небольшой рассинхрон часов (позиция «из будущего») не должен
+        # отбрасывать курьера: Tracking допускает тот же допуск.
+        if (
+            position_age > max_age
+            or position_age < -timedelta(seconds=MAX_CLOCK_SKEW_SECONDS)
+        ):
             continue
 
         available.append(courier)

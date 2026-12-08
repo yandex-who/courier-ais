@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Route, Stop
+from app.modules.routing.ordering import nearest_neighbor_route
 from app.modules.routing.repository import get_route, save_route as repo_save_route
-from common.geo import haversine_km, fallback_eta_minutes
+from common.geo import fallback_eta_minutes
 
 from app.modules.routing.client import GeoPoint, get_geocoder_client
 from app.modules.routing.schemas import RouteBuildRequest, RoutePoint, RouteResponse
@@ -17,79 +18,11 @@ async def geocode_address(address: str) -> GeoPoint:
     return await client.geocode(address)
 
 
-def _nearest_neighbor_route(
-    courier_lat: float,
-    courier_lon: float,
-    points: list[RoutePoint],
-) -> tuple[list[RoutePoint], float]:
-    if not points:
-        return [], 0.0
-
-    remaining = points.copy()
-    ordered = []
-    picked_up_orders: set[int] = set()
-
-    current_lat, current_lon = courier_lat, courier_lon
-    total_km = 0.0
-
-    while remaining:
-        available_indices = [
-            i
-            for i, point in enumerate(remaining)
-            if (
-                point.stop_type == "pickup"
-                or (
-                    point.stop_type == "dropoff"
-                    and point.order_id in picked_up_orders
-                )
-            )
-        ]
-
-        if not available_indices:
-            raise ValueError(
-                "Невозможно построить маршрут: "
-                "для оставшихся точек отсутствуют доступные pickup"
-            )
-
-        nearest_idx = min(
-            available_indices,
-            key=lambda i: haversine_km(
-                current_lat,
-                current_lon,
-                remaining[i].lat,
-                remaining[i].lon,
-            ),
-        )
-
-        nearest = remaining.pop(nearest_idx)
-
-        dist = haversine_km(
-            current_lat,
-            current_lon,
-            nearest.lat,
-            nearest.lon,
-        )
-
-        total_km += dist
-        ordered.append(nearest)
-
-        # Запоминаем, что заказ уже забран
-        if nearest.stop_type == "pickup":
-            picked_up_orders.add(nearest.order_id)
-
-        current_lat, current_lon = nearest.lat, nearest.lon
-
-    for i, point in enumerate(ordered, 1):
-        point.seq = i
-
-    return ordered, total_km
-
-
 async def build_route(request: RouteBuildRequest) -> RouteResponse:
     degraded = any(point.degraded for point in request.points)
 
     # Сортируем точки
-    ordered_points, total_km = _nearest_neighbor_route(
+    ordered_points, total_km = nearest_neighbor_route(
         request.courier_lat,
         request.courier_lon,
         request.points,
