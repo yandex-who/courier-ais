@@ -67,6 +67,7 @@ class TestYandexGeocoderClient:
 
             point = await geocoder_client.geocode("Невский пр., д. 28")
 
+            assert point.found is True
             assert point.lat == 59.9355
             assert point.lon == 30.3257
             assert point.source == "yandex"
@@ -77,11 +78,47 @@ class TestYandexGeocoderClient:
             call_args = mock_redis.setex.call_args
             assert call_args[0][0] == "geocode:невский пр., д. 28"
             cached_data = json.loads(call_args[0][2])
+            assert cached_data["found"] is True
             assert cached_data["source"] == "yandex"
+
+            # Запрос к Яндексу ограничен зоной обслуживания.
+            params = mock_http.get.call_args.kwargs["params"]
+            assert params["bbox"] == "27.5,58.4~36.0,61.8"
+
+    @pytest.mark.asyncio
+    async def test_yandex_out_of_area_is_not_found(self, geocoder_client, mock_http, mock_redis):
+        """Яндекс вернул точку вне зоны -> found=false, точка не кэшируется."""
+        with patch.object(geocoder_client, "_http", mock_http), \
+             patch.object(geocoder_client, "_redis", mock_redis), \
+             patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", "test-key"):
+
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = {
+                "response": {
+                    "GeoObjectCollection": {
+                        "featureMember": [{
+                            "GeoObject": {
+                                "Point": {"pos": "-73.9578 45.3924"}  # Монреаль
+                            }
+                        }]
+                    }
+                }
+            }
+            mock_http.get.return_value = mock_resp
+
+            point = await geocoder_client.geocode("qzxqzxqzx-qzxqzx, д. 999999")
+
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
+            assert point.degraded is True
+            mock_redis.setex.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_yandex_timeout(self, geocoder_client, mock_http, mock_redis):
-        """Таймаут Яндекса -> fallback haversine, degraded=True."""
+        """Таймаут Яндекса -> found=false, координат нет, degraded=True."""
         with patch.object(geocoder_client, "_http", mock_http), \
              patch.object(geocoder_client, "_redis", mock_redis), \
              patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", "test-key"):
@@ -90,15 +127,17 @@ class TestYandexGeocoderClient:
 
             point = await geocoder_client.geocode("Невский пр., д. 28")
 
-            assert point.source == "haversine"
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
             assert point.degraded is True
-            # Координаты центра СПб
-            assert point.lat == 59.9343
-            assert point.lon == 30.3351
+            # Не кэшируем отрицательный результат
+            mock_redis.setex.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_yandex_429(self, geocoder_client, mock_http, mock_redis):
-        """429 Rate Limit -> fallback haversine, degraded=True."""
+        """429 Rate Limit -> found=false, координат нет, degraded=True."""
         with patch.object(geocoder_client, "_http", mock_http), \
              patch.object(geocoder_client, "_redis", mock_redis), \
              patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", "test-key"):
@@ -109,19 +148,25 @@ class TestYandexGeocoderClient:
 
             point = await geocoder_client.geocode("Невский пр., д. 28")
 
-            assert point.source == "haversine"
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
             assert point.degraded is True
 
     @pytest.mark.asyncio
     async def test_yandex_no_key(self, geocoder_client, mock_http, mock_redis):
-        """Нет ключа -> сразу fallback haversine, degraded=True."""
+        """Нет ключа -> found=false, координат нет, degraded=True."""
         with patch.object(geocoder_client, "_http", mock_http), \
              patch.object(geocoder_client, "_redis", mock_redis), \
              patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", ""):
 
             point = await geocoder_client.geocode("Невский пр., д. 28")
 
-            assert point.source == "haversine"
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
             assert point.degraded is True
             # HTTP не вызывался
             mock_http.get.assert_not_called()
@@ -144,6 +189,7 @@ class TestYandexGeocoderClient:
 
             point = await geocoder_client.geocode("Невский пр., д. 28")
 
+            assert point.found is True
             assert point.lat == 59.93
             assert point.lon == 30.33
             assert point.source == "cache"
@@ -153,8 +199,53 @@ class TestYandexGeocoderClient:
             mock_http.get.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_out_of_area_cache_is_ignored(self, geocoder_client, mock_http, mock_redis):
+        """Точка вне зоны из старого кэша не отдаётся клиенту."""
+        with patch.object(geocoder_client, "_http", mock_http), \
+             patch.object(geocoder_client, "_redis", mock_redis), \
+             patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", ""):
+
+            mock_redis.get.return_value = json.dumps({
+                "found": True,
+                "lat": 45.3924,
+                "lon": -73.9578,
+                "source": "yandex",
+                "degraded": False,
+            })
+
+            point = await geocoder_client.geocode("qzxqzxqzx-qzxqzx, д. 999999")
+
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
+            assert point.degraded is True
+
+    @pytest.mark.asyncio
+    async def test_old_haversine_cache_is_ignored(self, geocoder_client, mock_http, mock_redis):
+        """Старый кэш с центром СПб не используется: координат у адреса по-прежнему нет."""
+        with patch.object(geocoder_client, "_http", mock_http), \
+             patch.object(geocoder_client, "_redis", mock_redis), \
+             patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", ""):
+
+            mock_redis.get.return_value = json.dumps({
+                "lat": 59.9343,
+                "lon": 30.3351,
+                "source": "haversine",
+                "degraded": True,
+            })
+
+            point = await geocoder_client.geocode("Невский пр., д. 28")
+
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
+            assert point.degraded is True
+
+    @pytest.mark.asyncio
     async def test_offline_mode(self, geocoder_client, mock_http, mock_redis):
-        """Нет интернета (любая ошибка сети) -> не 500, а degraded haversine."""
+        """Нет интернета -> не 500 и не фейковые координаты, а found=false."""
         with patch.object(geocoder_client, "_http", mock_http), \
              patch.object(geocoder_client, "_redis", mock_redis), \
              patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", "test-key"):
@@ -163,9 +254,62 @@ class TestYandexGeocoderClient:
 
             point = await geocoder_client.geocode("Невский пр., д. 28")
 
-            assert point.source == "haversine"
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
             assert point.degraded is True
             # Не бросает исключение
+
+    @pytest.mark.asyncio
+    async def test_yandex_empty_result(self, geocoder_client, mock_http, mock_redis):
+        """Пустой результат Яндекса -> found=false, а не центр города."""
+        with patch.object(geocoder_client, "_http", mock_http), \
+             patch.object(geocoder_client, "_redis", mock_redis), \
+             patch("app.modules.routing.client.YANDEX_GEOCODER_KEY", "test-key"):
+
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = {
+                "response": {"GeoObjectCollection": {"featureMember": []}}
+            }
+            mock_http.get.return_value = mock_resp
+
+            point = await geocoder_client.geocode("Несуществующий адрес")
+
+            assert point.found is False
+            assert point.lat is None
+            assert point.lon is None
+            assert point.source == "unavailable"
+            assert point.degraded is True
+
+
+class TestGeocodeResponse:
+    """Контракт ответа: found=false несовместим с координатами, found=true — наоборот."""
+
+    def test_not_found_has_null_coordinates(self):
+        from app.modules.routing.schemas import GeocodeResponse
+
+        response = GeocodeResponse(
+            found=False,
+            lat=None,
+            lon=None,
+            source="unavailable",
+            degraded=True,
+        )
+        assert response.lat is None and response.lon is None
+
+    def test_found_requires_coordinates(self):
+        from app.modules.routing.schemas import GeocodeResponse
+
+        with pytest.raises(ValueError):
+            GeocodeResponse(found=True, lat=None, lon=None, source="yandex", degraded=False)
+
+    def test_not_found_requires_degraded(self):
+        from app.modules.routing.schemas import GeocodeResponse
+
+        with pytest.raises(ValueError):
+            GeocodeResponse(found=False, lat=None, lon=None, source="unavailable", degraded=False)
 
 
 class TestNormalization:

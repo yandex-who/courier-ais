@@ -11,7 +11,7 @@ import httpx
 import redis.asyncio as redis
 
 from common.config import REDIS_URL, YANDEX_GEOCODER_KEY
-from common.geo import haversine_km
+from common.geo import is_in_service_area, service_area_bbox
 
 log = logging.getLogger(__name__)
 
@@ -21,10 +21,11 @@ _WS_RE = re.compile(r"\s+")
 
 @dataclass(slots=True)
 class GeoPoint:
-    lat: float
-    lon: float
-    source: str          # "yandex" | "cache" | "haversine"
-    degraded: bool
+    found: bool
+    lat: float | None
+    lon: float | None
+    source: str          # "yandex" | "cache" | "unavailable"
+    degraded: bool       # True: координат нет, подставлять центр города нельзя
 
 
 class YandexGeocoderClient:
@@ -68,11 +69,32 @@ class YandexGeocoderClient:
             data = await self._redis.get(self._cache_key(norm_addr))
             if data:
                 obj = json.loads(data)
+                lat, lon = obj.get("lat"), obj.get("lon")
+                source = obj.get("source")
+
+                # Старые записи с центром СПб (source=haversine) использовать нельзя:
+                # это был не результат геокодинга, а выдуманная точка.
+                if source == "haversine" or lat is None or lon is None:
+                    log.warning("Ignoring invalid geocode cache entry for %s", norm_addr)
+                    return None
+
+                # Старый кэш мог сохранить точку вне зоны обслуживания (например,
+                # результат нечёткого поиска Яндекса). Такую точку нельзя отдавать.
+                if not is_in_service_area(lat, lon):
+                    log.warning(
+                        "Ignoring out_of_area geocode cache entry for %s: %s,%s",
+                        norm_addr,
+                        lat,
+                        lon,
+                    )
+                    return None
+
                 log.debug("Cache hit for %s", norm_addr)
                 return GeoPoint(
-                    lat=obj["lat"],
-                    lon=obj["lon"],
-                    source=obj["source"],
+                    found=True,
+                    lat=lat,
+                    lon=lon,
+                    source=source,
                     degraded=obj.get("degraded", False),
                 )
         except Exception as e:
@@ -80,10 +102,11 @@ class YandexGeocoderClient:
         return None
 
     async def _save_to_cache(self, norm_addr: str, point: GeoPoint) -> None:
-        if not self._redis:
+        if not self._redis or not point.found or point.lat is None or point.lon is None:
             return
         try:
             payload = {
+                "found": True,
                 "lat": point.lat,
                 "lon": point.lon,
                 "source": point.source,
@@ -98,12 +121,13 @@ class YandexGeocoderClient:
         except Exception as e:
             log.warning("Redis setex error: %s", e)
 
-    def _haversine_fallback(self) -> GeoPoint:
-        # центр СПб дефолтные координаты
+    @staticmethod
+    def _not_found() -> GeoPoint:
         return GeoPoint(
-            lat=59.9343,
-            lon=30.3351,
-            source="haversine",
+            found=False,
+            lat=None,
+            lon=None,
+            source="unavailable",
             degraded=True,
         )
 
@@ -114,6 +138,7 @@ class YandexGeocoderClient:
         cached = await self._get_from_cache(norm)
         if cached:
             return GeoPoint(
+                found=True,
                 lat=cached.lat,
                 lon=cached.lon,
                 source="cache",
@@ -131,13 +156,16 @@ class YandexGeocoderClient:
                             "format": "json",
                             "results": 1,
                             "lang": "ru_RU",
+                            # Сужаем поиск до зоны обслуживания: иначе Яндекс
+                            # может подобрать «похожее» место в другом регионе.
+                            "bbox": service_area_bbox().as_yandex(),
                         },
                     ),
                     timeout=3.0,
                 )
                 if resp.status_code == 429:
                     log.warning("Yandex 429 rate limit for %s", address)
-                    return self._haversine_fallback()
+                    return self._not_found()
 
                 resp.raise_for_status()
                 data = resp.json()
@@ -151,9 +179,23 @@ class YandexGeocoderClient:
                 if feature_members:
                     pos = feature_members[0]["GeoObject"]["Point"]["pos"]
                     lon_str, lat_str = pos.split()
+                    lat, lon = float(lat_str), float(lon_str)
+
+                    # bbox — фильтр запроса, но доверять только ему нельзя:
+                    # проверяем итоговую точку до кэширования и ответа.
+                    if not is_in_service_area(lat, lon):
+                        log.warning(
+                            "Geocode result out_of_area for %s: %s,%s",
+                            address,
+                            lat,
+                            lon,
+                        )
+                        return self._not_found()
+
                     point = GeoPoint(
-                        lat=float(lat_str),
-                        lon=float(lon_str),
+                        found=True,
+                        lat=lat,
+                        lon=lon,
                         source="yandex",
                         degraded=False,
                     )
@@ -169,10 +211,9 @@ class YandexGeocoderClient:
             except Exception as e:
                 log.warning("Yandex geocode error for %s: %s", address, e)
         else:
-            log.debug("No Yandex key, using fallback for %s", address)
+            log.debug("No Yandex key, address not geocoded: %s", address)
 
-        fallback = self._haversine_fallback()
-        return fallback
+        return self._not_found()
 
 
 _geocoder_client: Optional[YandexGeocoderClient] = None

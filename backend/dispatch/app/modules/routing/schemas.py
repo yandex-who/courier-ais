@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, model_validator
+
+from common.geo import is_in_service_area
 
 
 class GeocodeRequest(BaseModel):
@@ -8,17 +10,25 @@ class GeocodeRequest(BaseModel):
 
 
 class GeoPoint(BaseModel):
-    lat: float = Field(..., ge=-90, le=90, examples=[59.9355])
-    lon: float = Field(..., ge=-180, le=180, examples=[30.3257])
-    source: str = Field(..., examples=["yandex"])  # "yandex" | "cache" | "haversine"
+    found: bool = Field(..., examples=[True])
+    lat: float | None = Field(None, ge=-90, le=90, examples=[59.9355])
+    lon: float | None = Field(None, ge=-180, le=180, examples=[30.3257])
+    source: str = Field(..., examples=["yandex"])  # "yandex" | "cache" | "unavailable"
     degraded: bool = Field(False, examples=[False])
 
+    @model_validator(mode="after")
+    def validate_coordinates(self) -> "GeoPoint":
+        if self.found and (self.lat is None or self.lon is None):
+            raise ValueError("found=true требует lat и lon")
+        if not self.found and (self.lat is not None or self.lon is not None):
+            raise ValueError("found=false не должен содержать координаты")
+        if not self.found and not self.degraded:
+            raise ValueError("found=false требует degraded=true")
+        return self
 
-class GeocodeResponse(BaseModel):
-    lat: float = Field(..., ge=-90, le=90, examples=[59.9355])
-    lon: float = Field(..., ge=-180, le=180, examples=[30.3257])
-    source: str = Field(..., examples=["yandex"])  # "yandex" | "cache" | "haversine"
-    degraded: bool = Field(False, examples=[False])
+
+class GeocodeResponse(GeoPoint):
+    pass
 
 
 class RoutePoint(BaseModel):
@@ -36,6 +46,28 @@ class RouteBuildRequest(BaseModel):
     courier_lat: float = Field(..., ge=-90, le=90, examples=[59.9300])
     courier_lon: float = Field(..., ge=-180, le=180, examples=[30.3400])
     points: list[RoutePoint] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def validate_service_area(self) -> "RouteBuildRequest":
+        # Проверка относится только к построению нового маршрута. Ответы
+        # GET /internal/routing/{courier_id} не валидируются: иначе уже
+        # сохранённый маршрут с точкой вне зоны перестал бы читаться.
+        if not is_in_service_area(self.courier_lat, self.courier_lon):
+            raise ValueError(
+                "courier position is outside the service area: "
+                f"{self.courier_lat},{self.courier_lon}"
+            )
+
+        outside = [
+            f"{point.order_id}:{point.stop_type} ({point.lat},{point.lon})"
+            for point in self.points
+            if not is_in_service_area(point.lat, point.lon)
+        ]
+        if outside:
+            raise ValueError(
+                "route points outside the service area: " + ", ".join(outside)
+            )
+        return self
 
 
 class RouteResponse(BaseModel):
