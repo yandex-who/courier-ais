@@ -68,6 +68,7 @@ class TestIngestPoint:
     def mock_redis(self):
         m = AsyncMock(spec=redis.Redis)
         m.setex = AsyncMock()
+        m.publish = AsyncMock()
         m.get = AsyncMock(return_value=None)
         m.aclose = AsyncMock()
         return m
@@ -92,6 +93,11 @@ class TestIngestPoint:
             assert result is True
             mock_upsert.assert_called_once()
             mock_redis.setex.assert_called_once()
+            mock_redis.publish.assert_called_once()
+
+            channel, payload = mock_redis.publish.call_args.args
+            assert channel == "tracking:live:12"
+            assert json.loads(payload)["lat"] == 59.93
 
     @pytest.mark.asyncio
     async def test_duplicate_point_returns_false(self, mock_session, mock_redis):
@@ -114,6 +120,7 @@ class TestIngestPoint:
             mock_upsert.assert_called_once()
             # Redis не обновляется при дубликате
             mock_redis.setex.assert_not_called()
+            mock_redis.publish.assert_not_called()
 
 
 class TestIngestBatch:
@@ -127,6 +134,7 @@ class TestIngestBatch:
     def mock_redis(self):
         m = AsyncMock(spec=redis.Redis)
         m.setex = AsyncMock()
+        m.publish = AsyncMock()
         m.aclose = AsyncMock()
         return m
 
@@ -157,6 +165,7 @@ class TestIngestBatch:
             assert result.duplicates == 0
             assert result.total == 5
             assert mock_redis.setex.call_count == 5
+            assert mock_redis.publish.call_count == 5
 
     @pytest.mark.asyncio
     async def test_batch_some_duplicates(self, mock_session, mock_redis):
@@ -177,6 +186,7 @@ class TestIngestBatch:
             assert result.total == 5
             # Redis обновляется для всех точек пакета (последняя выигрывает)
             assert mock_redis.setex.call_count == 5
+            assert mock_redis.publish.call_count == 5
 
     @pytest.mark.asyncio
     async def test_batch_repeat_no_duplicates_in_db(self, mock_session, mock_redis):
@@ -201,6 +211,8 @@ class TestIngestBatch:
             assert result.inserted == 0
             assert result.duplicates == 3
             assert result.total == 3
+            # Повторные точки не публикуются в live-канал
+            assert mock_redis.publish.call_count == 3
 
     @pytest.mark.asyncio
     async def test_batch_future_timestamp_rejected(self, mock_session):
@@ -231,6 +243,7 @@ class TestRedisCache:
         m = AsyncMock(spec=redis.Redis)
         m.get = AsyncMock(return_value=None)
         m.setex = AsyncMock()
+        m.publish = AsyncMock()
         m.aclose = AsyncMock()
         return m
 
@@ -274,6 +287,7 @@ class TestPerformance:
     def mock_redis(self):
         m = AsyncMock(spec=redis.Redis)
         m.setex = AsyncMock()
+        m.publish = AsyncMock()
         m.aclose = AsyncMock()
         return m
 

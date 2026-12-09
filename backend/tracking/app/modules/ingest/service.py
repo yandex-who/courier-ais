@@ -24,6 +24,10 @@ def _position_key(courier_id: int) -> str:
     return f"tracking:pos:{courier_id}"
 
 
+def _live_channel(courier_id: int) -> str:
+    return f"tracking:live:{courier_id}"
+
+
 def _validate_point(point: TrackPointIn, now: datetime) -> None:
     # recorded_at не в будущем (с допуском на дрифт часов)
     if point.recorded_at > now + timedelta(seconds=MAX_CLOCK_SKEW_SECONDS):
@@ -88,7 +92,9 @@ async def _update_redis_cache(courier_id: int, point: TrackPointIn) -> None:
             "order_id": point.order_id,
         }
         # Redis хранит строку; читаем её обратно через json.loads().
-        await r.setex(key, POSITION_TTL_SECONDS, json.dumps(value))
+        payload = json.dumps(value)
+        await r.setex(key, POSITION_TTL_SECONDS, payload)
+        await r.publish(_live_channel(courier_id), payload)
     finally:
         await r.aclose()
 
