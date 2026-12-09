@@ -29,6 +29,7 @@ async def geocode_endpoint(req: GeocodeRequest) -> GeocodeResponse:
     point = await geocode_address(req.address)
 
     return GeocodeResponse(
+        found=point.found,
         lat=point.lat,
         lon=point.lon,
         source=point.source,

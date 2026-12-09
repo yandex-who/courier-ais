@@ -39,6 +39,9 @@
         --advance-statuses \
         --status-every 6
 
+Если dispatch не смог геокодировать адрес (`found=false`), скрипт не подставляет
+координаты центра города, а останавливается с просьбой уточнить адрес/точку на карте.
+
 Остановка: Ctrl+C (перед выходом скрипт досылает накопленный буфер).
 """
 from __future__ import annotations
@@ -74,6 +77,15 @@ def with_jitter(lat: float, lon: float, meters: float) -> tuple[float, float]:
 
 
 @dataclass
+class GeocodeResult:
+    found: bool
+    lat: Optional[float]
+    lon: Optional[float]
+    source: str
+    degraded: bool
+
+
+@dataclass
 class RoutePoint:
     lat: float
     lon: float
@@ -106,12 +118,28 @@ class DispatchClient:
         if self._client:
             await self._client.aclose()
 
-    async def geocode(self, address: str) -> tuple[float, float]:
+    async def geocode(self, address: str) -> GeocodeResult:
         r = await self._client.post(f"{self.base_url}/internal/routing/geocode", json={"address": address})
         r.raise_for_status()
         data = r.json()
-        print(f"  📍 Geocoded '{address}' → ({data['lat']:.4f}, {data['lon']:.4f}) [{data['source']}{', degraded' if data['degraded'] else ''}]")
-        return data["lat"], data["lon"]
+        result = GeocodeResult(
+            found=bool(data.get("found", data.get("lat") is not None and data.get("lon") is not None)),
+            lat=data.get("lat"),
+            lon=data.get("lon"),
+            source=data.get("source", "unavailable"),
+            degraded=bool(data.get("degraded", False)),
+        )
+        if result.found and result.lat is not None and result.lon is not None:
+            print(
+                f"  📍 Geocoded '{address}' → ({result.lat:.4f}, {result.lon:.4f}) "
+                f"[{result.source}{', degraded' if result.degraded else ''}]"
+            )
+        else:
+            print(
+                f"  ⚠️  Address '{address}' not geocoded "
+                f"[{result.source}, degraded={result.degraded}]"
+            )
+        return result
 
     async def select_courier(self, pickup_lat: float, pickup_lon: float) -> int | None:
         r = await self._client.post(
@@ -295,9 +323,12 @@ class CourierSimulator:
         print(f"   Order ID: {self.order_id}")
         print(f"   Dry run: {self.config.dry_run}\n")
 
-        # 1. Геокодинг
-        pickup_lat, pickup_lon = await self.dispatch.geocode(self.config.pickup)
-        dropoff_lat, dropoff_lon = await self.dispatch.geocode(self.config.dropoff)
+        # 1. Геокодинг. Dispatch не подставляет центр города: если адрес не
+        #    определён, координат у него нет, и маршрут строить не из чего.
+        pickup = await self.dispatch.geocode(self.config.pickup)
+        dropoff = await self.dispatch.geocode(self.config.dropoff)
+        pickup_lat, pickup_lon = self._require_coordinates("pickup", pickup)
+        dropoff_lat, dropoff_lon = self._require_coordinates("dropoff", dropoff)
 
         # 2. Поиск курьера (автоназначение)
         _ = await self.dispatch.select_courier(pickup_lat, pickup_lon)
@@ -369,6 +400,16 @@ class CourierSimulator:
             await self.tracking.flush_buffer()
 
         print(f"\n✅ Simulation complete. Order {self.order_id} delivered.")
+
+    @staticmethod
+    def _require_coordinates(label: str, result: GeocodeResult) -> tuple[float, float]:
+        if result.found and result.lat is not None and result.lon is not None:
+            return result.lat, result.lon
+        raise RuntimeError(
+            f"{label}: адрес не определён (found=false, degraded={result.degraded}). "
+            "Укажите более точный адрес или точку на карте; "
+            "координаты центра города не подставляются."
+        )
 
     async def _maybe_update_status(self, status: str):
         if self.config.advance_statuses and self.config.order_id and not self.config.dry_run:

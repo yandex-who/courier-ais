@@ -1,0 +1,326 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Курьерская АИС: Трекинг",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/v1/tracking/points": {
+      "post": {
+        "tags": [
+          "tracking"
+        ],
+        "summary": "Передать одну точку геопозиции",
+        "description": "Курьер передаёт свою точку. courier_id берётся из JWT; передавать его в теле нельзя. Дубликат по (courier_id, recorded_at) игнорируется.",
+        "operationId": "ingest_my_point_v1_tracking_points_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackPointPublicIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackPointIngestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/tracking/points/batch": {
+      "post": {
+        "tags": [
+          "tracking"
+        ],
+        "summary": "Передать пакет точек геопозиции (до 1000)",
+        "description": "Пакет от курьера. courier_id берётся из JWT и применяется ко всем точкам; передавать его в теле нельзя. Дубликаты по (courier_id, recorded_at) не вставляются.",
+        "operationId": "ingest_my_points_batch_v1_tracking_points_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackPointBatchPublicIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackPointBatchResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "TrackPointBatchPublicIn": {
+        "properties": {
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/TrackPointPublicIn"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Points"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "points"
+        ],
+        "title": "TrackPointBatchPublicIn"
+      },
+      "TrackPointBatchResult": {
+        "properties": {
+          "inserted": {
+            "type": "integer",
+            "title": "Inserted",
+            "examples": [
+              950
+            ]
+          },
+          "duplicates": {
+            "type": "integer",
+            "title": "Duplicates",
+            "examples": [
+              50
+            ]
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "examples": [
+              1000
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "inserted",
+          "duplicates",
+          "total"
+        ],
+        "title": "TrackPointBatchResult",
+        "description": "Результат пакетной вставки."
+      },
+      "TrackPointIngestResult": {
+        "properties": {
+          "inserted": {
+            "type": "boolean",
+            "title": "Inserted",
+            "examples": [
+              true
+            ]
+          },
+          "courier_id": {
+            "type": "integer",
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recorded At",
+            "examples": [
+              "2026-12-07T12:00:00Z"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "inserted",
+          "courier_id",
+          "recorded_at"
+        ],
+        "title": "TrackPointIngestResult"
+      },
+      "TrackPointPublicIn": {
+        "properties": {
+          "lat": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Lat",
+            "examples": [
+              59.93
+            ]
+          },
+          "lon": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Lon",
+            "examples": [
+              30.34
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Recorded At",
+            "examples": [
+              "2026-12-07T12:00:00Z"
+            ]
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id",
+            "examples": [
+              1050
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lat",
+          "lon",
+          "recorded_at"
+        ],
+        "title": "TrackPointPublicIn"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}
