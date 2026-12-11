@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Protocol
 
 import httpx
 import redis.asyncio as aioredis
@@ -15,26 +14,9 @@ from app.models import ProcessedEvent
 from app.modules.assignment.gateways import CoreGateway, TrackingGateway
 from app.modules.assignment.sweeper import QueueSweeper
 from app.modules.assignment.workflow import AssignmentWorkflow
+from app.modules.routing.recalc import RedisEtaMemory, RouteRecalculator
 
 log = logging.getLogger(__name__)
-
-
-class Recalculator(Protocol):
-    """Интерфейс пересчёта маршрута. Реализация появится в M8."""
-
-    def request(self, courier_id: int) -> None: ...
-
-    async def stop(self) -> None: ...
-
-
-class NoopRecalculator:
-    """Заглушка M8: события assignment работают, маршруты пока не пересчитываются."""
-
-    def request(self, courier_id: int) -> None:
-        log.debug("route recalculation skipped: courier=%s (M8 not implemented)", courier_id)
-
-    async def stop(self) -> None:
-        return None
 
 
 @dataclass
@@ -42,8 +24,10 @@ class Runtime:
     connection: object
     http: httpx.AsyncClient
     redis: object
+    core: CoreGateway
+    tracking: TrackingGateway
     sweeper: QueueSweeper
-    recalc: Recalculator
+    recalc: RouteRecalculator
 
     async def stop(self) -> None:
         await self.sweeper.stop()
@@ -66,11 +50,17 @@ async def start_runtime(session_factory) -> Runtime:
     workflow = AssignmentWorkflow(core, tracking)
     sweeper = QueueSweeper(workflow)
     sweeper.start()
-    # TODO(M8): заменить на RouteRecalculator(core, tracking, session_factory, publisher, RedisEtaMemory(redis_client)).
-    # Пока маршрутов нет, assignment-flow должен работать без пересчёта.
-    recalc: Recalculator = NoopRecalculator()
+    recalc = RouteRecalculator(core, tracking, session_factory, publisher, RedisEtaMemory(redis_client))
 
     consumer = build_consumer(connection, session_factory, ProcessedEvent, workflow=workflow, sweeper=sweeper, recalc=recalc)
     await consumer.start()
     log.info("dispatch runtime started")
-    return Runtime(connection, http, redis_client, sweeper, recalc)
+    return Runtime(
+        connection=connection,
+        http=http,
+        redis=redis_client,
+        core=core,
+        tracking=tracking,
+        sweeper=sweeper,
+        recalc=recalc,
+    )

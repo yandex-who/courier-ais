@@ -5,7 +5,6 @@ from fastapi import FastAPI
 
 from common.config import LOG_LEVEL
 
-from app.modules.assignment.api import router as assignment_router
 from app.modules.routing.api import router as routing_router
 
 from app.runtime import start_runtime
@@ -28,7 +27,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.include_router(assignment_router)
 app.include_router(routing_router)
 
 
