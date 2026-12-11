@@ -1,8 +1,6 @@
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, HTTPException, Request
 
-from app.db.session import get_session
-
+from app.modules.assignment.gateways import GatewayUnavailable
 from app.modules.assignment.schemas import (
     SelectCourierRequest,
     SelectCourierResponse,
@@ -23,9 +21,18 @@ router = APIRouter(
 )
 async def select_courier_endpoint(
     request: SelectCourierRequest,
-    session: AsyncSession = Depends(get_session),
+    http_request: Request,
 ) -> SelectCourierResponse:
-    return await select_courier_for_order(
-        request=request,
-        session=session,
-    )
+    runtime = getattr(http_request.app.state, "runtime", None)
+    if runtime is None:
+        raise HTTPException(503, "runtime is not started")
+
+    try:
+        return await select_courier_for_order(
+            request=request,
+            core=runtime.core,
+            tracking=runtime.tracking,
+        )
+    except GatewayUnavailable as exc:
+        # Core или tracking недоступны: решение о назначении принять нельзя.
+        raise HTTPException(503, f"assignment data unavailable: {exc}") from exc
