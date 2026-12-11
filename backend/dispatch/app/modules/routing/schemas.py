@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Literal
+
 from pydantic import BaseModel, Field, model_validator
 
 from common.geo import is_in_service_area
@@ -70,10 +73,30 @@ class RouteBuildRequest(BaseModel):
         return self
 
 
+class LineStringGeometry(BaseModel):
+    """Геометрия маршрута в формате GeoJSON.
+
+    Координаты идут в порядке GeoJSON: [lon, lat]. Это стандарт, который
+    понимают картографические библиотеки; внутри проекта по-прежнему
+    используем (lat, lon), конвертация — в from_latlon().
+    """
+
+    type: Literal["LineString"] = "LineString"
+    coordinates: list[tuple[float, float]]
+
+    @classmethod
+    def from_latlon(cls, points: Sequence[tuple[float, float]]) -> "LineStringGeometry":
+        return cls(coordinates=[(lon, lat) for lat, lon in points])
+
+
 class RouteResponse(BaseModel):
     courier_id: int
     distance_km: float = Field(..., examples=[12.5])
     duration_min: int = Field(..., examples=[35])
     degraded: bool = Field(False, examples=[False])
     stops: list[RoutePoint]
+    geometry: LineStringGeometry | None = None
     built_at: str  # ISO 8601
+    # Служебное поле для пересчёта ETA: длительности участков OSRM.
+    # В API не отдаётся и в БД не сохраняется.
+    leg_durations_seconds: list[float] | None = Field(default=None, exclude=True)
