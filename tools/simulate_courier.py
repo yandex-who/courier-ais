@@ -32,7 +32,6 @@ import httpx
 
 from route_map import render_route_map
 
-
 EARTH_RADIUS_M = 6_371_008.8
 
 
@@ -86,18 +85,6 @@ class DispatchClient:
         if self._client:
             await self._client.aclose()
 
-    async def select_courier(self, pickup_lat: float, pickup_lon: float) -> int | None:
-        r = await self._client.post(
-            f"{self.base_url}/internal/assignment/select",
-            json={"pickup_lat": pickup_lat, "pickup_lon": pickup_lon, "is_test": False, "auto_assign_disabled": False},
-        )
-        r.raise_for_status()
-        data = r.json()
-        courier_id = data.get("courier_id")
-        if courier_id is not None:
-            print(f"  🚴 Назначен courier_id={courier_id}, distance={data.get('distance_km')} km")
-        return courier_id
-
     @staticmethod
     def _route_from_payload(data: dict) -> Route:
         return Route(
@@ -133,7 +120,7 @@ class DispatchClient:
                     }
                     for p in points
                 ],
-            },
+            }
         )
         r.raise_for_status()
         route = self._route_from_payload(r.json())
@@ -203,11 +190,11 @@ class SimConfig:
 class CourierSimulator:
     def __init__(self, config: SimConfig):
         self.config = config
-        self.dispatch: Optional[DispatchClient] = None
-        self.tracking: Optional[TrackingClient] = None
-        self.route: Optional[Route] = None
+        self.dispatch: Optional[object] = None
+        self.tracking: Optional[object] = None
+        self.route: Optional[object] = None
         self.courier_id = config.courier_id
-        self.order_id = config.order_id or random.randint(10000, 99999)
+        self.order_id = config.order_id or 10000  # fixed seed for tests
 
     async def __aenter__(self):
         self.dispatch = DispatchClient(self.config.dispatch_url)
@@ -223,15 +210,13 @@ class CourierSimulator:
 
     async def run(self):
         cfg = self.config
-        print(
-            f"\n🚀 Симуляция курьера #{cfg.courier_id}\n"
-            f"   Забор: ({cfg.pickup_lat:.4f}, {cfg.pickup_lon:.4f})\n"
-            f"   Доставка: ({cfg.dropoff_lat:.4f}, {cfg.dropoff_lon:.4f})\n"
-            f"   Интервал: {cfg.interval} с\n"
-            f"   Заказ: #{self.order_id}\n"
-            f"   Dry-run: {cfg.dry_run}\n"
-            f"   Карта: {cfg.show_map}\n"
-        )
+        print(f"\n🚀 Симуляция курьера #{cfg.courier_id}\n"
+              f"   Забор: ({cfg.pickup_lat:.4f}, {cfg.pickup_lon:.4f})\n"
+              f"   Доставка: ({cfg.dropoff_lat:.4f}, {cfg.dropoff_lon:.4f})\n"
+              f"   Интервал: {cfg.interval} с\n"
+              f"   Заказ: #{self.order_id}\n"
+              f"   Dry-run: {cfg.dry_run}\n"
+              f"   Карта: {cfg.show_map}\n")
 
         # Построение маршрута через dispatch
         points = [
@@ -260,9 +245,9 @@ class CourierSimulator:
             print("  💾 Маршрут сохранён и прочитан из БД")
 
         # Карта
-        if cfg.show_map:
+        if self.config.show_map:
             map_path = render_route_map(
-                courier_id=cfg.courier_id,
+                courier_id=self.config.courier_id,
                 distance_km=self.route.distance_km,
                 duration_min=self.route.duration_min,
                 degraded=self.route.degraded,
@@ -270,8 +255,8 @@ class CourierSimulator:
                 geometry=self.route.geometry,
                 start=(cfg.pickup_lat, cfg.pickup_lon),
                 assigned_courier_id=cfg.courier_id,
-                output_path=cfg.map_out,
-                open_browser=cfg.open_browser,
+                output_path=self.config.map_out,
+                open_browser=self.config.open_browser,
             )
             print(f"  🖼  Карта: {map_path}")
 
@@ -282,7 +267,7 @@ class CourierSimulator:
         for stop in self.route.stops:
             print(f"\n  ➡️ Остановка #{stop.seq}: {stop.stop_type}")
 
-            lat, lon = with_jitter(stop.lat, stop.lon, cfg.jitter)
+            lat, lon = with_jitter(stop.lat, stop.lon, self.config.jitter)
             payload = {
                 "courier_id": cfg.courier_id,
                 "lat": lat,
@@ -291,18 +276,17 @@ class CourierSimulator:
                 "order_id": self.order_id,
             }
 
-            if cfg.dry_run:
+            if self.config.dry_run:
                 print(f"  [dry-run] {lat:.5f}, {lon:.5f}")
             else:
                 await self.tracking.send_single(payload)
 
-            await asyncio.sleep(cfg.interval)
+            await asyncio.sleep(self.config.interval)
 
-            if cfg.duration > 0 and (asyncio.get_event_loop().time() - start_time) >= cfg.duration:
+            if self.config.duration > 0 and (asyncio.get_event_loop().time() - start_time) >= self.config.duration:
                 break
 
         print(f"\n✅ Симуляция завершена. Заказ #{self.order_id}.")
-
 
 def parse_args() -> SimConfig:
     p = argparse.ArgumentParser(
