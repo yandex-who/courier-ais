@@ -1,12 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import * as SecureStore from "expo-secure-store";
 import { api, Schemas } from "./api";
-import { ApiError, setAccessToken, setUnauthorizedHandler } from "./api/client";
-import type { Role } from "./domain";
+import { ApiError, setAuthHooks, setTokens, Tokens } from "./api/client";
 
-const TOKEN_KEY = "access_token";
+const ACCESS_KEY = "access_token";
+const REFRESH_KEY = "refresh_token";
 
 type User = Schemas["MeResponse"];
+
+/** Только для проверки на моках (DevRoleBar): подменяет роль и статус в приложении */
+export type DevView = "client" | "courier" | "courier_pending";
 
 type AuthState = {
   status: "loading" | "signedOut" | "signedIn";
@@ -15,8 +18,7 @@ type AuthState = {
   notice: string | null;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
-  /** Только для проверки на моках (DevRoleBar): подменяет роль в приложении */
-  setDevRole: (role: Role | null) => void;
+  setDevView: (view: DevView | null) => void;
 };
 
 const AuthContext = createContext<AuthState>({
@@ -25,35 +27,50 @@ const AuthContext = createContext<AuthState>({
   notice: null,
   signIn: async () => {},
   signOut: async () => {},
-  setDevRole: () => {},
+  setDevView: () => {},
 });
+
+async function saveTokens(tokens: Tokens) {
+  try {
+    await SecureStore.setItemAsync(ACCESS_KEY, tokens.access);
+    await SecureStore.setItemAsync(REFRESH_KEY, tokens.refresh);
+  } catch {
+    // хранилище недоступно — вход будет действовать до закрытия приложения
+  }
+}
+
+async function clearStoredTokens() {
+  try {
+    await SecureStore.deleteItemAsync(ACCESS_KEY);
+    await SecureStore.deleteItemAsync(REFRESH_KEY);
+  } catch {
+    // нечего удалять или хранилище недоступно
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthState["status"]>("loading");
   const [user, setUser] = useState<User | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [devRole, setDevRole] = useState<Role | null>(null);
+  const [devView, setDevView] = useState<DevView | null>(null);
 
-  // Удалить токен (память + secure-store) и вернуть на экран входа
+  // Удалить оба токена (память + secure-store) и вернуть на экран входа
   const dropSession = useCallback(async (message: string | null) => {
-    setAccessToken(null);
+    setTokens(null);
     setUser(null);
-    setDevRole(null);
+    setDevView(null);
     setNotice(message);
     setStatus("signedOut");
-    try {
-      await SecureStore.deleteItemAsync(TOKEN_KEY);
-    } catch {
-      // хранилище недоступно — токен в памяти уже сброшен
-    }
+    await clearStoredTokens();
   }, []);
 
-  // Единый обработчик 401 (403 сюда не попадает)
+  // Клиент API сам делает refresh по 401; сюда приходят только итоги
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      void dropSession("Сессия истекла. Войдите снова");
+    setAuthHooks({
+      onTokens: (tokens) => void saveTokens(tokens),
+      onSessionLost: () => void dropSession("Сессия истекла. Войдите снова"),
     });
-    return () => setUnauthorizedHandler(null);
+    return () => setAuthHooks({});
   }, [dropSession]);
 
   // Восстановление входа при старте
@@ -61,22 +78,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     (async () => {
       try {
-        const saved = await SecureStore.getItemAsync(TOKEN_KEY);
-        if (!saved) {
+        const access = await SecureStore.getItemAsync(ACCESS_KEY);
+        const refresh = await SecureStore.getItemAsync(REFRESH_KEY);
+        if (!access || !refresh) {
+          // нет пары (в том числе остался только токен старой версии приложения) — входим заново
+          if (access || refresh) await clearStoredTokens();
           if (!cancelled) setStatus("signedOut");
           return;
         }
-        setAccessToken(saved);
-        const me = await api.me();
+        setTokens({ access, refresh });
+        const me = await api.me(); // протухший access продлится сам
         if (cancelled) return;
         setUser(me);
         setStatus("signedIn");
       } catch (e) {
         if (cancelled) return;
-        if (e instanceof ApiError && e.status === 401) return; // уже обработано обработчиком 401
+        if (e instanceof ApiError && e.status === 401) return; // сессия потеряна — уже обработано
         if (e instanceof ApiError && e.status === 0) {
-          // сети нет: токен не трогаем, просим войти позже
-          setAccessToken(null);
+          // сети нет: токены на диске не трогаем, просим войти позже
+          setTokens(null);
           setNotice("Нет связи с сервером");
           setStatus("signedOut");
           return;
@@ -91,38 +111,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     setNotice(null);
-    let token: string;
+    let tokens: Tokens;
     try {
-      token = (await api.login({ email, password })).access_token;
+      const res = await api.login({ email, password });
+      tokens = { access: res.access_token, refresh: res.refresh_token };
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) throw new ApiError(401, "Неверный email или пароль");
       throw e;
     }
-    setAccessToken(token);
+    setTokens(tokens);
     try {
-      const me = await api.me(); // роль берём из профиля: в ответе логина её нет
-      await SecureStore.setItemAsync(TOKEN_KEY, token);
+      const me = await api.me(); // роль и статус берём из профиля: в ответе логина их нет
+      await saveTokens(tokens);
       setUser(me);
       setStatus("signedIn");
     } catch (e) {
-      setAccessToken(null);
+      setTokens(null);
       throw e;
     }
   }, []);
 
   const signOut = useCallback(async () => {
     try {
-      await api.logout(); // best effort: токен всё равно удаляем локально
+      await api.logout(); // best effort: токены всё равно удаляем локально
     } catch {
       // ignore
     }
     await dropSession(null);
   }, [dropSession]);
 
-  const effectiveUser = useMemo(() => (user && devRole ? { ...user, role: devRole } : user), [user, devRole]);
+  const effectiveUser = useMemo(() => {
+    if (!user || !devView) return user;
+    if (devView === "client") return { ...user, role: "client" as const, status: "active" };
+    if (devView === "courier") return { ...user, role: "courier" as const, status: "active" };
+    return { ...user, role: "courier" as const, status: "pending" };
+  }, [user, devView]);
 
   const value = useMemo(
-    () => ({ status, user: effectiveUser, notice, signIn, signOut, setDevRole }),
+    () => ({ status, user: effectiveUser, notice, signIn, signOut, setDevView }),
     [status, effectiveUser, notice, signIn, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -17,6 +17,7 @@ async def save_route(route: Route, session: AsyncSession) -> Route:
         "distance_km": route.distance_km,
         "duration_min": route.duration_min,
         "degraded": route.degraded,
+        "geometry": route.geometry,
         "built_at": route.built_at or datetime.now(timezone.utc),
     }
 
@@ -55,7 +56,6 @@ async def save_route(route: Route, session: AsyncSession) -> Route:
 
 
 async def get_route(courier_id: int, session: AsyncSession) -> Optional[Route]:
-    """Получает актуальный маршрут курьера со stops."""
     result = await session.execute(
         select(Route)
         .where(Route.courier_id == courier_id)

@@ -10,7 +10,7 @@ import { fieldErrors, registerSchema } from "../validation";
 type Props = NativeStackScreenProps<RootStackParamList, "Register">;
 type FormRole = "client" | "courier";
 
-export default function RegisterScreen({ navigation }: Props) {
+export default function RegisterScreen(_: Props) {
   const { signIn } = useAuth();
   const [role, setRole] = useState<FormRole>("client");
   const [name, setName] = useState("");
@@ -20,7 +20,6 @@ export default function RegisterScreen({ navigation }: Props) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [courierSent, setCourierSent] = useState(false);
 
   const onSubmit = async () => {
     setFormError(null);
@@ -31,27 +30,23 @@ export default function RegisterScreen({ navigation }: Props) {
     setLoading(true);
     try {
       await api.register(parsed.data);
-      if (parsed.data.role === "courier") {
-        setCourierSent(true); // курьер ждёт подтверждения администратора
-      } else {
-        await signIn(parsed.data.email, parsed.data.password); // клиент активен сразу
-      }
     } catch (e) {
       setFormError(e instanceof Error ? e.message : "Не удалось зарегистрироваться");
+      setLoading(false);
+      return;
+    }
+
+    try {
+      // Вход для обеих ролей. Курьера с неподтверждённой заявкой App.tsx сам покажет на экране «Заявка на рассмотрении»
+      await signIn(parsed.data.email, parsed.data.password);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : "ошибка входа";
+      setFormError(`Аккаунт создан, но войти не удалось: ${reason}. Попробуйте войти на экране входа.`);
     } finally {
       setLoading(false);
     }
   };
 
-  if (courierSent) {
-    return (
-      <View style={s.container}>
-        <Text style={s.title}>Заявка отправлена</Text>
-        <Text>Статус: «Ожидает подтверждения». Заказы появятся после проверки администратором.</Text>
-        <Button title="К входу" onPress={() => navigation.navigate("Login")} />
-      </View>
-    );
-  }
 
   return (
     <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">

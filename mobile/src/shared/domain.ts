@@ -12,6 +12,28 @@ export const STATUS_LABEL: Record<OrderStatus, string> = {
   cancelled: "Отменён",
 };
 
+export type ShiftStatus = Schemas["ShiftStatus"];
+
+export const SHIFT_LABEL: Record<ShiftStatus, string> = {
+  free: "Свободен",
+  busy: "Занят",
+  off: "Не на смене",
+};
+
+/** Следующий статус, который курьер отмечает одной кнопкой (БТ-15) */
+export const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
+  assigned: "picked_up",
+  picked_up: "in_transit",
+  in_transit: "delivered",
+};
+
+/**
+ * Курьер, заявку которого ещё не подтвердили. status в контракте — свободная строка без enum,
+ * поэтому «не подтверждён» = любое значение, кроме "active".
+ */
+export const isCourierPending = (user: { role: Role; status: string } | null | undefined) =>
+  !!user && user.role === "courier" && user.status !== "active";
+
 export const FINAL_STATUSES: OrderStatus[] = ["delivered", "cancelled"];
 
 export const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleString("ru-RU") : "");

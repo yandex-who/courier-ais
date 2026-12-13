@@ -1,16 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from common.constants import MAX_CLOCK_SKEW_SECONDS
 from common.geo import haversine_km
 
-from app.modules.assignment.repository import get_available_couriers
-from app.modules.assignment.schemas import (
-    CourierCandidate,
-    SelectCourierRequest,
-    SelectCourierResponse,
-)
+from app.modules.assignment.schemas import CourierCandidate
 
 
 MAX_COORD_AGE_MINUTES = 5
@@ -55,8 +48,6 @@ def select_courier(
 
         position_age = now - position_time
 
-        # Небольшой рассинхрон часов (позиция «из будущего») не должен
-        # отбрасывать курьера: Tracking допускает тот же допуск.
         if (
             position_age > max_age
             or position_age < -timedelta(seconds=MAX_CLOCK_SKEW_SECONDS)
@@ -89,32 +80,3 @@ def select_courier(
     )
 
     return best_courier.courier_id, round(distance, 2), False
-
-
-async def select_courier_for_order(
-    request: SelectCourierRequest,
-    session: AsyncSession,
-) -> SelectCourierResponse:
-    if request.is_test or request.auto_assign_disabled:
-        return SelectCourierResponse(
-            courier_id=None,
-            distance_km=None,
-            degraded=False,
-        )
-
-    candidates = await get_available_couriers(session)
-
-    courier_id, distance_km, degraded = select_courier(
-        candidates=candidates,
-        pickup_lat=request.pickup_lat,
-        pickup_lon=request.pickup_lon,
-        is_test=request.is_test,
-        auto_assign_disabled=request.auto_assign_disabled,
-        now=datetime.now(timezone.utc),
-    )
-
-    return SelectCourierResponse(
-        courier_id=courier_id,
-        distance_km=distance_km,
-        degraded=degraded,
-    )
