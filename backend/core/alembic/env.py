@@ -13,11 +13,9 @@ from pathlib import Path
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-# Добавить корень сервиса (там, где лежат app/ и common/) в sys.path.
-# В Docker это /srv, локально — backend/core.
-THIS_DIR = Path(__file__).resolve().parent
-SERVICE_DIR = THIS_DIR.parent
-sys.path.insert(0, str(SERVICE_DIR))
+# Добавить корень проекта (backend) в sys.path, чтобы импортировать common и другие модули.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
 # Импортировать Base и все модели (важно для autogenerate).
 from app.db.base import Base  # noqa: E402
