@@ -18,9 +18,10 @@ class TokenError(Exception):
 
 @dataclass(frozen=True)
 class TokenData:
-    user_id: int
+    user_id: int      # core.users.id (claim "sub")
     role: Role
     expires_at: datetime
+    courier_id: int | None = None  # core.couriers.id, только для роли courier
 
 
 def create_access_token(
@@ -29,6 +30,7 @@ def create_access_token(
     secret: str,
     ttl_minutes: int = MAX_TTL_MINUTES,
     algorithm: str = "HS256",
+    courier_id: int | None = None,
 ) -> str:
     ttl = min(ttl_minutes, MAX_TTL_MINUTES)  # срок никогда не больше 24 часов
     now = datetime.now(timezone.utc)
@@ -38,16 +40,21 @@ def create_access_token(
         "iat": now,
         "exp": now + timedelta(minutes=ttl),
     }
+    if courier_id is not None:
+        # users.id и couriers.id — разные id: tracking хранит позиции по couriers.id
+        payload["courier_id"] = courier_id
     return jwt.encode(payload, secret, algorithm=algorithm)
 
 
 def decode_access_token(token: str, secret: str, algorithm: str = "HS256") -> TokenData:
     try:
         data = jwt.decode(token, secret, algorithms=[algorithm], options={"require": ["exp", "sub"]})
+        courier_id = data.get("courier_id")
         return TokenData(
             user_id=int(data["sub"]),
             role=Role(data["role"]),
             expires_at=datetime.fromtimestamp(data["exp"], tz=timezone.utc),
+            courier_id=int(courier_id) if courier_id is not None else None,
         )
     except (jwt.PyJWTError, KeyError, ValueError) as exc:
         raise TokenError(str(exc)) from exc
