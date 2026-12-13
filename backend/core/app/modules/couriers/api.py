@@ -23,36 +23,35 @@ router = APIRouter(prefix="/v1/couriers", tags=["couriers"])
 
 # ============== JWT Security ==============
 
-def get_current_courier(token: str = Depends(str)) -> int:
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+security = HTTPBearer()
+
+def get_current_courier(credentials: HTTPAuthorizationCredentials = Depends(security)) -> int:
     """
     Извлекает user_id из токена курьера.
-    
+
     Требует JWT токен с ролью COURIER.
-    
+
     Raises:
         HTTPException 401: Токен не передан или недействителен
         HTTPException 403: Роль токена не COURIER
     """
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="JWT token is required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
+    token = credentials.credentials
+
     try:
         from config import settings
-        
+
         token_data = decode_access_token(token, settings.JWT_SECRET)
-        
+
         if token_data.role != Role.COURIER:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Courier role required"
             )
-        
+
         return token_data.user_id
-        
+
     except TokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
