@@ -39,7 +39,13 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://localhost:8000/health')",
+        ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -69,7 +75,13 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://localhost:8000/health')",
+        ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -96,7 +108,13 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://localhost:8000/health')",
+        ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -121,7 +139,13 @@ services:
       rabbitmq:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://localhost:8000/health')",
+        ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -143,6 +167,8 @@ services:
 
   postgres:
     image: postgis/postgis:16-3.4
+    ports:
+      - "5433:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
@@ -172,16 +198,16 @@ services:
 
   mailhog:
     image: mailhog/mailhog
-    ports: [ "127.0.0.1:8025:8025" ]
+    ports: ["127.0.0.1:8025:8025"]
     restart: unless-stopped
 
   # мок для фронтенда
   prism:
     image: stoplight/prism:5
     command: mock -h 0.0.0.0 -p 4010 /docs/openapi/core.json
-    volumes: [ "./docs:/docs:ro" ]
-    ports: [ "4010:4010" ]
-    profiles: [ "mock" ]
+    volumes: ["./docs:/docs:ro"]
+    ports: ["4010:4010"]
+    profiles: ["mock"]
 
 volumes:
   pgdata:
