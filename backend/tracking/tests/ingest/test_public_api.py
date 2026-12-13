@@ -14,12 +14,17 @@ from common.config import JWT_ALGORITHM, JWT_SECRET
 from common.enums import Role
 from common.security import create_access_token
 
-COURIER_ID = 42
+COURIER_ID = 42   # core.couriers.id (claim courier_id)
+USER_ID = 501     # core.users.id (claim sub) — намеренно другой
 
 
-def make_token(role: Role = Role.COURIER, user_id: int = COURIER_ID) -> str:
+def make_token(
+    role: Role = Role.COURIER,
+    user_id: int = USER_ID,
+    courier_id: int | None = COURIER_ID,
+) -> str:
     return create_access_token(
-        user_id, role, JWT_SECRET, algorithm=JWT_ALGORITHM
+        user_id, role, JWT_SECRET, algorithm=JWT_ALGORITHM, courier_id=courier_id
     )
 
 
@@ -106,10 +111,29 @@ class TestPublicPointAuth:
 
         assert response.status_code == 403
 
+    def test_courier_without_courier_id_claim_returns_403(self, client):
+        """sub — это users.id; без claim courier_id писать позицию некуда."""
+        response = client.post(
+            "/v1/tracking/points",
+            headers=auth(make_token(courier_id=None)),
+            json=point_payload(),
+        )
+
+        assert response.status_code == 403
+
+    def test_batch_courier_without_courier_id_claim_returns_403(self, client):
+        response = client.post(
+            "/v1/tracking/points/batch",
+            headers=auth(make_token(courier_id=None)),
+            json={"points": [point_payload()]},
+        )
+
+        assert response.status_code == 403
+
 
 class TestPublicSinglePoint:
     @patch("app.modules.ingest.public_api.ingest_point", new_callable=AsyncMock)
-    def test_courier_id_comes_from_token(self, mock_ingest, client):
+    def test_courier_id_comes_from_claim_not_sub(self, mock_ingest, client):
         mock_ingest.return_value = True
 
         response = client.post(
@@ -172,7 +196,7 @@ class TestPublicSinglePoint:
 
 class TestPublicBatch:
     @patch("app.modules.ingest.public_api.ingest_batch", new_callable=AsyncMock)
-    def test_courier_id_from_token_applied_to_all_points(self, mock_ingest, client):
+    def test_courier_id_from_claim_applied_to_all_points(self, mock_ingest, client):
         mock_ingest.return_value = TrackPointBatchResult(
             inserted=2, duplicates=0, total=2
         )

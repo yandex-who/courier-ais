@@ -14,6 +14,13 @@ def test_token_roundtrip():
     token = create_access_token(42, Role.COURIER, SECRET)
     data = decode_access_token(token, SECRET)
     assert data.user_id == 42 and data.role is Role.COURIER
+    assert data.courier_id is None
+
+
+def test_courier_id_claim_roundtrip():
+    token = create_access_token(501, Role.COURIER, SECRET, courier_id=42)
+    data = decode_access_token(token, SECRET)
+    assert data.user_id == 501 and data.courier_id == 42
 
 
 def test_ttl_is_capped_at_24h():

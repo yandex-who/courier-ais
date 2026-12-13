@@ -1,17 +1,35 @@
 """Сервис «Трекинг»: точка входа."""
 from fastapi import FastAPI
+import asyncio
+from contextlib import asynccontextmanager
+from common import config
+from common.messaging import connect
 
 from app.modules.ingest.api import router as ingest_router
 from app.modules.ingest.public_api import router as public_ingest_router
-from app.modules.broadcast.api import router as broadcast_router
 from app.modules.storage.api import router as storage_router
+from app.modules.broadcast.api import router as ws_router, get_hub
+from app.modules.broadcast.listener import run_redis_listener, run_status_listener
+from app.modules.broadcast.redis_async import get_async_redis
+
+@asynccontextmanager
+async def lifespan(app):
+    hub = get_hub()
+    connection = await connect(config.RABBITMQ_URL)
+    tasks = [asyncio.create_task(run_redis_listener(get_async_redis(), hub)),
+             asyncio.create_task(run_status_listener(connection, hub))]
+    yield
+    for t in tasks: t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await connection.close()
+
 
 app = FastAPI(title="Курьерская АИС: Трекинг")
 
 app.include_router(ingest_router)
 app.include_router(public_ingest_router)
-app.include_router(broadcast_router)
 app.include_router(storage_router)
+app.include_router(ws_router)
 
 
 @app.get("/health", tags=["service"])
