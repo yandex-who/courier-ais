@@ -1,13 +1,19 @@
 import React from "react";
+import { ActivityIndicator, View } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { AuthProvider, useAuth } from "./src/auth";
-import LoginScreen from "./src/screens/LoginScreen";
-import OrdersScreen from "./src/screens/OrdersScreen";
-import OrderScreen from "./src/screens/OrderScreen";
+import { AuthProvider, useAuth } from "./src/shared/auth";
+import DevRoleBar from "./src/shared/DevRoleBar";
+import LoginScreen from "./src/shared/screens/LoginScreen";
+import RegisterScreen from "./src/shared/screens/RegisterScreen";
+import ClientOrdersScreen from "./src/client/OrdersScreen";
+import CourierOrdersScreen from "./src/courier/CourierOrdersScreen";
+import AdminNoticeScreen from "./src/shared/screens/AdminNoticeScreen";
+import OrderScreen from "./src/shared/screens/OrderScreen";
 
 export type RootStackParamList = {
   Login: undefined;
+  Register: undefined;
   Orders: undefined;
   Order: { id: number };
 };
@@ -15,18 +21,37 @@ export type RootStackParamList = {
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 function Routes() {
-  const { token } = useAuth();
+  const { status, user } = useAuth();
+  const Orders =
+    user?.role === "courier" ? CourierOrdersScreen : user?.role === "admin" ? AdminNoticeScreen : ClientOrdersScreen;
+
+  if (status === "loading") {
+    return (
+      <View style={{ flex: 1, justifyContent: "center" }}>
+        <ActivityIndicator />
+      </View>
+    );
+  }
+
   return (
-    <Stack.Navigator>
-      {token ? (
+    <View style={{ flex: 1 }}>
+      <View style={{ flex: 1 }}>
+        <Stack.Navigator>
+      {status === "signedIn" ? (
         <>
-          <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: "Заказы" }} />
+          <Stack.Screen name="Orders" component={Orders} options={{ title: "Заказы" }} />
           <Stack.Screen name="Order" component={OrderScreen} options={{ title: "Заказ" }} />
         </>
       ) : (
-        <Stack.Screen name="Login" component={LoginScreen} options={{ title: "Вход" }} />
+        <>
+          <Stack.Screen name="Login" component={LoginScreen} options={{ title: "Вход" }} />
+          <Stack.Screen name="Register" component={RegisterScreen} options={{ title: "Регистрация" }} />
+        </>
       )}
-    </Stack.Navigator>
+        </Stack.Navigator>
+      </View>
+      <DevRoleBar />
+    </View>
   );
 }
 

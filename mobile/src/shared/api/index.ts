@@ -1,0 +1,24 @@
+// Типы берём из docs/openapi/core.json: `npm run gen:api` пересоздаёт src/api/schema.ts.
+// Руками schema.ts не правим. Расхождение с контрактом — баг-репорт владельцу модуля, не костыль здесь.
+import { request } from "./client";
+import type { components } from "./schema";
+
+export type Schemas = components["schemas"];
+
+export const api = {
+  // --- identity (Макар, /v1/auth/*) ---
+  login: (body: Schemas["LoginRequest"]) =>
+    request<Schemas["TokenResponse"]>("POST", "/v1/auth/login", { body, auth: false }),
+  register: (body: Schemas["RegisterRequest"]) =>
+    request<Schemas["MeResponse"]>("POST", "/v1/auth/register", { body, auth: false }),
+  me: () => request<Schemas["MeResponse"]>("GET", "/v1/auth/me"),
+  logout: () => request<unknown>("POST", "/v1/auth/logout"),
+
+  // --- заказы клиента ---
+  orders: (page = 1, pageSize = 100) =>
+    request<Schemas["OrderListResponse"]>("GET", "/v1/orders", { query: { page, page_size: pageSize } }),
+  order: (id: number) => request<Schemas["OrderResponse"]>("GET", `/v1/orders/${id}`),
+
+  // --- курьер ---
+  courierOrders: () => request<Schemas["CourierOrdersListResponse"]>("GET", "/v1/couriers/orders"),
+};
