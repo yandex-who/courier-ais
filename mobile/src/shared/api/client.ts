@@ -67,6 +67,8 @@ async function doRefresh(refreshToken: string): Promise<RefreshOutcome> {
   }
   if (res.status >= 500) return "unavailable";
   if (!res.ok) return "rejected"; // сервер отверг refresh-токен
+  // Сессию уже сбросили (выход) или токены другие — не воскрешаем её
+  if (!tokens || tokens.refresh !== refreshToken) return "rejected";
 
   try {
     const data = (await res.json()) as { access_token?: string; refresh_token?: string };
