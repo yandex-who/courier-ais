@@ -23,35 +23,36 @@ router = APIRouter(prefix="/v1/couriers", tags=["couriers"])
 
 # ============== JWT Security ==============
 
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-
-security = HTTPBearer()
-
-def get_current_courier(credentials: HTTPAuthorizationCredentials = Depends(security)) -> int:
+def get_current_courier(token: str = Depends(str)) -> int:
     """
     Извлекает user_id из токена курьера.
-
+    
     Требует JWT токен с ролью COURIER.
-
+    
     Raises:
         HTTPException 401: Токен не передан или недействителен
         HTTPException 403: Роль токена не COURIER
     """
-    token = credentials.credentials
-
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="JWT token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
     try:
         from config import settings
-
+        
         token_data = decode_access_token(token, settings.JWT_SECRET)
-
+        
         if token_data.role != Role.COURIER:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Courier role required"
             )
-
+        
         return token_data.user_id
-
+        
     except TokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -69,7 +70,6 @@ Role = type("Role", (), {"COURIER": "courier"})  # stub for type checking
     "/shift/start",
     response_model=StartShiftResponse,
     summary="Открыть смену",
-    security=[{"bearerAuth": []}],
     description="""
     Курьер начинает рабочую смену.
     
@@ -88,7 +88,6 @@ def start_shift(courier_id: int = Depends(get_current_courier)) -> StartShiftRes
     "/shift/end",
     response_model=EndShiftResponse,
     summary="Закрыть смену",
-    security=[{"bearerAuth": []}],
     description="""
     Курьер завершает рабочую смену.
     
@@ -107,7 +106,6 @@ def end_shift(courier_id: int = Depends(get_current_courier)) -> EndShiftRespons
     "/orders",
     response_model=CourierOrdersListResponse,
     summary="Назначенные заказы курьера",
-    security=[{"bearerAuth": []}],
     description="""
     Возвращает список заказов, назначенных текущему курьеру.
     
@@ -133,7 +131,6 @@ def list_courier_orders(courier_id: int = Depends(get_current_courier)) -> Couri
     "/orders/{order_id}",
     response_model=CourierOrderResponse,
     summary="Карточка заказа (только для назначенного курьера)",
-    security=[{"bearerAuth": []}],
     description="""
     Возвращает карточку заказа только если она назначена текущему курьеру.
     
@@ -210,7 +207,6 @@ def get_courier_order(
     "/orders/{order_id}/accept",
     response_model=CourierOrderResponse,
     summary="Принять заказ (курьером)",
-    security=[{"bearerAuth": []}],
     description="""
     Курьер подтверждает, что берёт заказ в работу.
     
@@ -237,7 +233,6 @@ def accept_order(
     "/orders/{order_id}/refuse",
     response_model=CourierOrderResponse,
     summary="Отказаться от заказа (до забора)",
-    security=[{"bearerAuth": []}],
     description="""
     Курьер отказывается от заказа — статус возвращается в CREATED.
     
@@ -265,7 +260,6 @@ def refuse_order(
     "/orders/{order_id}/status",
     response_model=CourierOrderResponse,
     summary="Обновить статус заказа курьером",
-    security=[{"bearerAuth": []}],
     description="""
     Курьер переводит заказ в PICKED_UP, IN_TRANSIT или DELIVERED.
     
@@ -293,7 +287,6 @@ def update_order_status(
     "/location",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Передать геопозицию",
-    security=[{"bearerAuth": []}],
     description="""
     Курьер шлёт свои координаты. Заглушка — всегда 204.
     
