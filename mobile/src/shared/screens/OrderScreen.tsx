@@ -3,6 +3,7 @@ import { ActivityIndicator, Button, ScrollView, StyleSheet, Text, View } from "r
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../../App";
 import { api, Schemas } from "../api";
+import InfoRow from "../components/InfoRow";
 import { fmtDate, STATUS_LABEL } from "../domain";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Order">;
@@ -48,31 +49,21 @@ export default function OrderScreen({ route }: Props) {
   return (
     <ScrollView contentContainerStyle={s.container}>
       <Text style={s.title}>Заказ №{order.id}</Text>
-      <Row label="Статус" value={STATUS_LABEL[order.status]} />
-      <Row label="Забрать" value={addr(order.pickup)} />
-      <Row label="Доставить" value={addr(order.dropoff)} />
-      <Row label="Получатель" value={`${order.recipient.name}, ${order.recipient.phone}`} />
-      <Row label="Посылка" value={parcelText(order.parcel)} />
-      {order.comment ? <Row label="Комментарий" value={order.comment} /> : null}
-      {order.expected_at ? <Row label="Ожидаемое время доставки" value={fmtDate(order.expected_at)} /> : null}
-      <Row label="Создан" value={fmtDate(order.created_at)} />
+      <InfoRow label="Статус" value={STATUS_LABEL[order.status]} />
+      <InfoRow label="Забрать" value={addr(order.pickup)} />
+      <InfoRow label="Доставить" value={addr(order.dropoff)} />
+      <InfoRow label="Получатель" value={`${order.recipient.name}, ${order.recipient.phone}`} />
+      <InfoRow label="Посылка" value={parcelText(order.parcel)} />
+      {order.comment ? <InfoRow label="Комментарий" value={order.comment} /> : null}
+      {order.expected_at ? <InfoRow label="Ожидаемое время доставки" value={fmtDate(order.expected_at)} /> : null}
+      <InfoRow label="Создан" value={fmtDate(order.created_at)} />
     </ScrollView>
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <View style={s.row}>
-      <Text style={s.label}>{label}</Text>
-      <Text>{value}</Text>
-    </View>
-  );
-}
 
 const s = StyleSheet.create({
   container: { padding: 16, gap: 12 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   title: { fontSize: 20, fontWeight: "700" },
-  row: { gap: 2 },
-  label: { color: "#888", fontSize: 12 },
 });
