@@ -8,12 +8,14 @@ type Props = {
   title: string;
   confirmLabel: string;
   busy?: boolean;
+  /** Ошибка запроса: показывается в самом диалоге, введённый текст не теряется */
+  error?: string | null;
   onConfirm: (reason: string) => void;
   onCancel: () => void;
 };
 
 /** Диалог с обязательным текстовым полем (отказ от заказа; так же пригодится для отмены). */
-export default function ReasonModal({ visible, title, confirmLabel, busy, onConfirm, onCancel }: Props) {
+export default function ReasonModal({ visible, title, confirmLabel, busy, error: serverError, onConfirm, onCancel }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +46,7 @@ export default function ReasonModal({ visible, title, confirmLabel, busy, onConf
             onChangeText={setText}
           />
           {error ? <Text style={s.error}>{error}</Text> : null}
+          {!error && serverError ? <Text style={s.error}>{serverError}</Text> : null}
           <BigButton title={confirmLabel} kind="danger" onPress={submit} loading={busy} />
           <BigButton title="Назад" kind="secondary" onPress={close} disabled={busy} />
         </View>

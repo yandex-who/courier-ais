@@ -66,7 +66,8 @@ export default function OrdersListView({ load, onOpen, onLoaded }: Props) {
       renderItem={({ item }) => (
         <TouchableOpacity style={s.card} onPress={() => onOpen(item.id)}>
           <Text style={s.title}>Заказ №{item.id}</Text>
-          <Text>{item.address}</Text>
+          {item.pickup ? <Text>Забрать: {item.pickup}</Text> : null}
+          <Text>{item.pickup ? `Доставить: ${item.address}` : item.address}</Text>
           <Text>Получатель: {item.recipient}</Text>
           <Text style={s.status}>{STATUS_LABEL[item.status]}</Text>
         </TouchableOpacity>

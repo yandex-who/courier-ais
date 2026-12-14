@@ -20,19 +20,31 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusing, setRefusing] = useState(false);
+  const [refuseError, setRefuseError] = useState<string | null>(null);
 
   // В API курьера нет запроса одного заказа — берём его из списка назначенных
-  const load = useCallback(async () => {
-    setLoadError(null);
-    try {
-      const { items } = await api.courierOrders();
-      const found = items.find((o) => o.id === id);
-      if (!found) throw new Error("Заказ больше не назначен вам");
-      setOrder(found);
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : "Не удалось загрузить заказ");
-    }
-  }, [id]);
+  // soft: после 409 неудачная перезагрузка (нет сети) не должна затирать текст ошибки действия
+  const load = useCallback(
+    async (soft = false): Promise<boolean> => {
+      if (!soft) setLoadError(null);
+      try {
+        const { items } = await api.courierOrders();
+        const found = items.find((o) => o.id === id);
+        if (!found) {
+          // заказ снят с курьера — это окончательный ответ, показываем его всегда
+          setLoadError("Заказ больше не назначен вам");
+          return true;
+        }
+        setLoadError(null);
+        setOrder(found);
+        return true;
+      } catch (e) {
+        if (!soft) setLoadError(e instanceof Error ? e.message : "Не удалось загрузить заказ");
+        return false;
+      }
+    },
+    [id],
+  );
 
   useEffect(() => {
     void load();
@@ -40,8 +52,21 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
 
   // Ошибка действия: 409 — заказ изменился, обновляем карточку и «успех» не показываем
   const fail = async (e: unknown, fallback: string) => {
-    setActionError(e instanceof Error ? e.message : fallback);
-    if (e instanceof ApiError && e.status === 409) await load();
+    const message = e instanceof Error ? e.message : fallback;
+    setActionError(message);
+    if (e instanceof ApiError && e.status === 409) {
+      const refreshed = await load(true);
+      if (!refreshed) setActionError(`${message}. Не удалось обновить карточку, проверьте связь`);
+    }
+  };
+
+  // На устройстве без звонилки openURL отклоняется: ловим и подсказываем номер
+  const call = async (phone: string) => {
+    try {
+      await Linking.openURL(`foo://bar`);
+    } catch {
+      setActionError(`Не удалось начать звонок. Номер получателя: ${phone}`);
+    }
   };
 
   const next = order ? NEXT_STATUS[order.status] : undefined;
@@ -63,13 +88,20 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
     if (!order || busy) return;
     setBusy(true);
     setActionError(null);
+    setRefuseError(null);
     try {
       await api.refuseOrder(order.id, reason);
       setRefusing(false);
       navigation.goBack(); // список перезагрузится при возврате
     } catch (e) {
-      setRefusing(false);
-      await fail(e, "Не удалось отказаться от заказа");
+      if (e instanceof ApiError && e.status === 409) {
+        // заказ изменился (например, уже забран): закрываем диалог и обновляем карточку
+        setRefusing(false);
+        await fail(e, "Не удалось отказаться от заказа");
+      } else {
+        // остальные ошибки показываем в диалоге: причина остаётся, можно повторить
+        setRefuseError(e instanceof Error ? e.message : "Не удалось отказаться от заказа");
+      }
     } finally {
       setBusy(false);
     }
@@ -97,7 +129,7 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
       <BigButton
         title="Позвонить получателю"
         kind="secondary"
-        onPress={() => void Linking.openURL(`tel:${order.recipient_phone}`)}
+        onPress={() => void call(order.recipient_phone)}
       />
 
       {actionError ? <Text style={s.error}>{actionError}</Text> : null}
@@ -108,7 +140,10 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
         <>
           {next ? <BigButton title={`Отметить: ${STATUS_LABEL[next]}`} loading={busy} onPress={() => void advance()} /> : null}
           {order.status === "assigned" ? (
-            <BigButton title="Отказаться от заказа" kind="danger" disabled={busy} onPress={() => setRefusing(true)} />
+            <BigButton title="Отказаться от заказа" kind="danger" disabled={busy} onPress={() => {
+                setRefuseError(null);
+                setRefusing(true);
+              }} />
           ) : null}
         </>
       )}
@@ -118,8 +153,12 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
         title="Отказ от заказа"
         confirmLabel="Отказаться"
         busy={busy}
+        error={refuseError}
         onConfirm={(reason) => void refuse(reason)}
-        onCancel={() => setRefusing(false)}
+        onCancel={() => {
+          setRefusing(false);
+          setRefuseError(null);
+        }}
       />
     </ScrollView>
   );

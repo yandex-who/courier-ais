@@ -5,6 +5,7 @@ import { RootStackParamList } from "../../App";
 import { api } from "../shared/api";
 import BigButton from "../shared/components/BigButton";
 import OrdersListView from "../shared/components/OrdersListView";
+import { ApiError } from "../shared/api/client";
 import { FINAL_STATUSES, Row, SHIFT_LABEL, ShiftStatus, toRow } from "../shared/domain";
 import { useHeader } from "../shared/useHeader";
 
@@ -40,13 +41,20 @@ export default function CourierOrdersScreen({ navigation }: Props) {
         setActive(null);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Не удалось сменить статус смены");
+      // 409 при завершении — сервер тоже не даёт закончить смену с активными заказами
+      if (e instanceof ApiError && e.status === 409 && shift !== "off") {
+        setError("Нельзя завершить смену: есть активные заказы");
+      } else {
+        setError(e instanceof Error ? e.message : "Не удалось сменить статус смены");
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const onShift = shift !== "off";
+  // Пока список не загружен (active === null), кнопку не блокируем: решит сервер (409)
+  const hasActive = onShift && active !== null && active > 0;
 
   return (
     <View style={s.root}>
@@ -54,10 +62,12 @@ export default function CourierOrdersScreen({ navigation }: Props) {
         <Text style={s.status}>{SHIFT_LABEL[shift]}</Text>
         {onShift && active !== null ? <Text style={s.count}>Активных заказов: {active}</Text> : null}
         {error ? <Text style={s.error}>{error}</Text> : null}
+        {hasActive ? <Text style={s.hintSmall}>Завершить смену можно, когда не останется активных заказов</Text> : null}
         <BigButton
           title={onShift ? "Завершить смену" : "Начать смену"}
           kind={onShift ? "secondary" : "primary"}
           loading={busy}
+          disabled={hasActive}
           onPress={() => void toggle()}
         />
       </View>
@@ -79,6 +89,7 @@ const s = StyleSheet.create({
   status: { fontSize: 22, fontWeight: "700" },
   count: { fontSize: 16, color: "#444" },
   error: { color: "crimson" },
+  hintSmall: { color: "#666" },
   hint: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   hintText: { fontSize: 16, color: "#666", textAlign: "center" },
 });
