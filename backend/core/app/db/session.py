@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncGenerator
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
@@ -46,6 +47,16 @@ async_engine: AsyncEngine = create_async_engine(ASYNC_DATABASE_URL, echo=False, 
 AsyncSessionLocal = async_sessionmaker(
     bind=async_engine, autoflush=False, expire_on_commit=False, class_=AsyncSession
 )
+
+
+async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI-зависимость: асинхронная сессия на время одного запроса.
+
+    Используется в api-слоях модулей:
+        db: AsyncSession = Depends(get_db_session)
+    """
+    async with AsyncSessionLocal() as session:
+        yield session
 
 
 def init_schema() -> None:

@@ -1,12 +1,10 @@
-"""
-Слой API модуля identity: аутентификация и доступ.
-Заглушки для OpenAPI v0 — логики нет, эндпойнты возвращают примеры.
-"""
-from datetime import datetime, timezone
+# Identity module
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from fastapi import APIRouter
-
-from common.enums import Role
+from app.db.session import get_db_session
+from app.modules.identity.service import IdentityService
 from app.modules.identity.schemas import (
     LoginRequest,
     MeResponse,
@@ -14,78 +12,90 @@ from app.modules.identity.schemas import (
     RegisterRequest,
     TokenResponse,
 )
+from common.security import TokenError, decode_access_token
 
 router = APIRouter(prefix="/v1/auth", tags=["identity"])
+
+security = HTTPBearer()
+
+
+async def get_current_user_id(
+    authorization: HTTPAuthorizationCredentials = Depends(security),
+) -> int:
+    """user_id из Bearer JWT. 401, если токен не передан или невалиден."""
+    import os
+
+    jwt_secret = os.environ.get("JWT_SECRET", "jwt_secret")
+    try:
+        token_data = decode_access_token(authorization.credentials, jwt_secret)
+    except TokenError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return token_data.user_id
 
 
 @router.post(
     "/register",
-    response_model=MeResponse,
-    status_code=201,
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
     summary="Регистрация пользователя",
-    description="Регистрация нового клиента или курьера. Заглушка — возвращает пример.",
+    description="Создаёт нового пользователя. Возвращает JWT токены.",
 )
-def register(req: RegisterRequest) -> MeResponse:
-    return MeResponse(
-        id=1,
-        name=req.name,
-        email=req.email,
-        phone=req.phone,
-        role=req.role,
-        status="active",
-        created_at=datetime.now(timezone.utc),
-    )
+async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db_session)) -> TokenResponse:
+    """Регистрация нового пользователя."""
+    service = IdentityService(db)
+    try:
+        return await service.register(req)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post(
     "/login",
     response_model=TokenResponse,
     summary="Вход в систему",
+    description="Проверяет credentials и выдаёт JWT токены.",
 )
-def login(req: LoginRequest) -> TokenResponse:
-    return TokenResponse(
-        access_token="eyJhbGciOi.example-access-token",
-        refresh_token="eyJhbGciOi.example-refresh-token",
-        token_type="bearer",
-        expires_in=900,
-    )
+async def login(req: LoginRequest, db: AsyncSession = Depends(get_db_session)) -> TokenResponse:
+    """Вход в систему."""
+    service = IdentityService(db)
+    try:
+        return await service.login(req)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
 
 
 @router.post(
     "/refresh",
     response_model=TokenResponse,
-    summary="Обновить access-токен",
+    summary="Обновить токен",
+    description="Обновляет access_token на новый с помощью refresh_token.",
 )
-def refresh(req: RefreshRequest) -> TokenResponse:
-    return TokenResponse(
-        access_token="eyJhbGciOi.new-access-token",
-        refresh_token="eyJhbGciOi.new-refresh-token",
-        token_type="bearer",
-        expires_in=900,
-    )
-
-
-@router.post(
-    "/logout",
-    summary="Выйти",
-    description="Инвалидирует текущую пару токенов. Заглушка.",
-)
-def logout() -> dict:
-    return {"status": "ok"}
+async def refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db_session)) -> TokenResponse:
+    """Обновление токена."""
+    service = IdentityService(db)
+    try:
+        return await service.refresh_token(req.refresh_token)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
 
 
 @router.get(
     "/me",
     response_model=MeResponse,
     summary="Профиль текущего пользователя",
+    description="Возвращает данные текущего авторизованного пользователя.",
 )
-def me() -> MeResponse:
-    return MeResponse(
-        id=1,
-        name="Иван Иванов",
-        email="ivan@example.com",
-        phone="+79111234567",
-        role=Role.CLIENT,
-        status="active",
-        created_at=datetime.now(timezone.utc),
-    )
+async def me(
+    user_id: int = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db_session),
+) -> MeResponse:
+    """Профиль пользователя (user_id берётся из Bearer токена)."""
+    service = IdentityService(db)
+    try:
+        return await service.me(user_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

@@ -2,11 +2,13 @@
 Слой API модуля couriers: курьеры и смены.
 Заглушки для OpenAPI v0.
 """
+import os
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from common.enums import OrderStatus, ShiftStatus
+from common.enums import OrderStatus, Role, ShiftStatus
 from common.security import TokenError, decode_access_token
 from app.modules.couriers.schemas import (
     CourierOrderResponse,
@@ -20,46 +22,40 @@ from app.modules.couriers.schemas import (
 
 router = APIRouter(prefix="/v1/couriers", tags=["couriers"])
 
-
 # ============== JWT Security ==============
 
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+security = HTTPBearer(
+    scheme_name="bearerAuth",
+    bearerFormat="JWT",
+    description="JWT токен с ролью COURIER",
+)
 
-security = HTTPBearer()
 
-
-async def get_current_courier(authorization: HTTPAuthorizationCredentials = Depends(security)) -> int:
+async def get_current_courier(
+    authorization: HTTPAuthorizationCredentials = Depends(security),
+) -> int:
     """
     Извлекает user_id из токена курьера.
-    
+
     Требует JWT токен с ролью COURIER.
-    
+
     Raises:
         HTTPException 401: Токен не передан или недействителен
         HTTPException 403: Роль токена не COURIER
     """
     token = authorization.credentials
-    
+
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="JWT token is required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
+    jwt_secret = os.environ.get("JWT_SECRET", "jwt_secret")
+
     try:
-        from config import settings
-        
-        token_data = decode_access_token(token, settings.JWT_SECRET)
-        
-        if token_data.role != Role.COURIER:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Courier role required"
-            )
-        
-        return token_data.user_id
-        
+        token_data = decode_access_token(token, jwt_secret)
     except TokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -67,8 +63,33 @@ async def get_current_courier(authorization: HTTPAuthorizationCredentials = Depe
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    role_value = (
+        token_data.role.value
+        if hasattr(token_data.role, "value")
+        else token_data.role
+    )
+    if role_value != Role.COURIER.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Courier role required",
+        )
 
-Role = type("Role", (), {"COURIER": "courier"})  # stub for type checking
+    return token_data.user_id
+
+
+# ============== Stub data ==============
+
+# Заглушка: заказ 1050 «назначен» курьеру 42.
+STUB_COURIER_ID = 42
+STUB_ORDER_ID = 1050
+STUB_ORDER = dict(
+    recipient_name="Иван Иванов",
+    recipient_phone="+79111234567",
+    pickup_text="Лиговский пр., д. 50",
+    dropoff_text="Невский пр., д. 28",
+    lat=59.94,
+    lon=30.33,
+)
 
 
 # ============== CRUD Operations ==============
@@ -104,17 +125,13 @@ def end_shift(courier_id: int = Depends(get_current_courier)) -> EndShiftRespons
     response_model=CourierOrdersListResponse,
     summary="Назначенные заказы курьера",
 )
-def list_courier_orders(courier_id: int = Depends(get_current_courier)) -> CourierOrdersListResponse:
-    # Заглушка: пока всегда возвращает 1 заказ (order_id=1050)
+def list_courier_orders(
+    courier_id: int = Depends(get_current_courier),
+) -> CourierOrdersListResponse:
     example = CourierOrderResponse(
-        id=1050,
+        id=STUB_ORDER_ID,
         status=OrderStatus.ASSIGNED,
-        recipient_name="Иван Иванов",
-        recipient_phone="+79111234567",
-        pickup_text="Лиговский пр., д. 50",
-        dropoff_text="Невский пр., д. 28",
-        lat=59.94,
-        lon=30.33,
+        **STUB_ORDER,
     )
     return CourierOrdersListResponse(items=[example], total=1)
 
@@ -124,27 +141,37 @@ def list_courier_orders(courier_id: int = Depends(get_current_courier)) -> Couri
     response_model=CourierOrderResponse,
     summary="Карточка заказа (только для назначенного курьера)",
     description="""
-    Возвращает карточку заказа только если она назначена текущему курьеру.
-    
+    Возвращает карточку заказа только если он назначен текущему курьеру.
+
     **Правила доступа:**
-    - Курьер может видеть только заказы, которые ему назначены (status=ASSIGNED)
-    - Курьер не может видеть чужие заказы или заказы без курьера
-    
+    - Курьер видит только заказы со статусом `ASSIGNED`, назначенные ему.
+    - Чужие, несуществующие заказы и заказы в других статусах → `404`,
+      чтобы не раскрывать существование чужих сущностей.
+
     **Коды HTTP:**
-    - `401 Unauthorized` — токен не передан или недействителен
-    - `403 Forbidden` — токен имеет другую роль (не COURIER)
-    - `404 Not Found` — заказ не существует или не назначен курьеру
-    
+    - `401 Unauthorized` — JWT не передан или недействителен
+    - `403 Forbidden` — роль токена ≠ COURIER
+    - `404 Not Found` — заказ не существует / не назначен / не в том статусе
+
     **Требуется JWT токен** с ролью COURIER.
     """,
     responses={
         401: {
-            "description": "Токен не передан или недействителен",
+            "description": "JWT не передан или недействителен",
             "content": {
                 "application/json": {
-                    "example": {"detail": "JWT token is required"}
+                    "examples": {
+                        "missing": {
+                            "summary": "Токен отсутствует",
+                            "value": {"detail": "JWT token is required"},
+                        },
+                        "invalid": {
+                            "summary": "Токен битый или протух",
+                            "value": {"detail": "Invalid or expired token"},
+                        },
+                    }
                 }
-            }
+            },
         },
         403: {
             "description": "Роль токена не COURIER",
@@ -152,7 +179,7 @@ def list_courier_orders(courier_id: int = Depends(get_current_courier)) -> Couri
                 "application/json": {
                     "example": {"detail": "Courier role required"}
                 }
-            }
+            },
         },
         404: {
             "description": "Заказ не существует или не назначен курьеру",
@@ -160,38 +187,25 @@ def list_courier_orders(courier_id: int = Depends(get_current_courier)) -> Couri
                 "application/json": {
                     "example": {"detail": "Order not found or not assigned to you"}
                 }
-            }
-        }
-    }
+            },
+        },
+    },
 )
 def get_courier_order(
     order_id: int,
-    courier_id: int = Depends(get_current_courier)
+    courier_id: int = Depends(get_current_courier),
 ) -> CourierOrderResponse:
-    """
-    Возвращает карточку заказа, назначенного курьеру.
-    
-    Возвращает 404 если:
-    - Заказ не существует
-    - Заказ не назначен этому курьеру
-    - Заказ находится в другом статусе (например CREATED, CANCELLED)
-    """
-    # Заглушка: пока всегда возвращает 1 заказ (order_id=1050)
-    if order_id != 1050:
+    # Заглушка: заказ 1050 назначен только курьеру 42.
+    if order_id != STUB_ORDER_ID or courier_id != STUB_COURIER_ID:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found or not assigned to you"
+            detail="Order not found or not assigned to you",
         )
-    
+
     return CourierOrderResponse(
         id=order_id,
         status=OrderStatus.ASSIGNED,
-        recipient_name="Иван Иванов",
-        recipient_phone="+79111234567",
-        pickup_text="Лиговский пр., д. 50",
-        dropoff_text="Невский пр., д. 28",
-        lat=59.94,
-        lon=30.33,
+        **STUB_ORDER,
     )
 
 
@@ -202,17 +216,17 @@ def get_courier_order(
 )
 def accept_order(
     order_id: int,
-    courier_id: int = Depends(get_current_courier)
+    courier_id: int = Depends(get_current_courier),
 ) -> CourierOrderResponse:
+    if order_id != STUB_ORDER_ID or courier_id != STUB_COURIER_ID:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found or not assigned to you",
+        )
     return CourierOrderResponse(
         id=order_id,
         status=OrderStatus.ASSIGNED,
-        recipient_name="Иван Иванов",
-        recipient_phone="+79111234567",
-        pickup_text="Лиговский пр., д. 50",
-        dropoff_text="Невский пр., д. 28",
-        lat=59.94,
-        lon=30.33,
+        **STUB_ORDER,
     )
 
 
@@ -224,17 +238,17 @@ def accept_order(
 def refuse_order(
     order_id: int,
     req: RefuseOrderRequest,
-    courier_id: int = Depends(get_current_courier)
+    courier_id: int = Depends(get_current_courier),
 ) -> CourierOrderResponse:
+    if order_id != STUB_ORDER_ID or courier_id != STUB_COURIER_ID:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found or not assigned to you",
+        )
     return CourierOrderResponse(
         id=order_id,
-        status=OrderStatus.CREATED,  # после отказа — обратно в Создан
-        recipient_name="Иван Иванов",
-        recipient_phone="+79111234567",
-        pickup_text="Лиговский пр., д. 50",
-        dropoff_text="Невский пр., д. 28",
-        lat=59.94,
-        lon=30.33,
+        status=OrderStatus.CREATED,
+        **STUB_ORDER,
     )
 
 
@@ -246,17 +260,17 @@ def refuse_order(
 def update_order_status(
     order_id: int,
     req: UpdateOrderStatusRequest,
-    courier_id: int = Depends(get_current_courier)
+    courier_id: int = Depends(get_current_courier),
 ) -> CourierOrderResponse:
+    if order_id != STUB_ORDER_ID or courier_id != STUB_COURIER_ID:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found or not assigned to you",
+        )
     return CourierOrderResponse(
         id=order_id,
         status=req.target_status,
-        recipient_name="Иван Иванов",
-        recipient_phone="+79111234567",
-        pickup_text="Лиговский пр., д. 50",
-        dropoff_text="Невский пр., д. 28",
-        lat=59.94,
-        lon=30.33,
+        **STUB_ORDER,
     )
 
 
@@ -266,5 +280,4 @@ def update_order_status(
     summary="Передать геопозицию",
 )
 def update_location(req: UpdateLocationRequest) -> None:
-    # Заглушка: реальная запись геопозиции — в сервисе tracking.
     return None
