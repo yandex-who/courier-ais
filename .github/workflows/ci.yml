@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0     # dorny/paths-filter сравнивает коммиты и на push
+          fetch-depth: 0 # dorny/paths-filter сравнивает коммиты и на push
       - uses: dorny/paths-filter@v3
         id: filter
         with:
@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0     # для поиска секретов по истории
+          fetch-depth: 0 # для поиска секретов по истории
 
       - name: В репозитории нет файлов .env
         run: |
@@ -85,6 +85,24 @@ jobs:
     if: needs.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: db
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: pass
+          CORE_DB_PASSWORD: core_pass
+          DISPATCH_DB_PASSWORD: dispatch_pass
+          TRACKING_DB_PASSWORD: tracking_pass
+          NOTIFY_DB_PASSWORD: notify_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U user -d db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +121,20 @@ jobs:
       CORE_URL: http://localhost:8000
     steps:
       - uses: actions/checkout@v4
+
+      - name: Init postgres
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGPASSWORD: pass
+          POSTGRES_DB: db
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: pass
+          CORE_DB_PASSWORD: core_pass
+          DISPATCH_DB_PASSWORD: dispatch_pass
+          TRACKING_DB_PASSWORD: tracking_pass
+          NOTIFY_DB_PASSWORD: notify_pass
+        run: bash "${{ github.workspace }}/deploy/postgres/init.sh"
 
       - uses: astral-sh/setup-uv@v6
         with:
@@ -137,7 +169,7 @@ jobs:
       - name: Тесты сервиса
         run: |
           if [ -d tests ]; then
-            uv run --frozen --no-dev --with pytest --with pytest-asyncio pytest tests -q
+            uv run --frozen --no-dev --with pytest --with pytest-asyncio --with aiosqlite pytest tests -q
           else
             echo "В сервисе пока нет tests/: пропускаем"
           fi

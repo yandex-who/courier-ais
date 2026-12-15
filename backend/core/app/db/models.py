@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from sqlalchemy import (
     BigInteger,
+    Integer as SAInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -37,7 +38,20 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from common.enums import Initiator, OrderStatus, Role, ShiftStatus
 from common.outbox import OutboxEventMixin
 
-from app.db.base import Base, CORE_SCHEMA
+from app.db.base import TABLE_SCHEMA
+from app.db.base import Base
+
+
+# PK: BigInteger в Postgres; в SQLite autoincrement работает только у
+# INTEGER PRIMARY KEY, поэтому для тестового движка — Integer-вариант.
+_PK_TYPE = BigInteger().with_variant(SAInteger, "sqlite")
+
+
+def _fk(table_col: str) -> str:
+    """Полное имя колонки с текущей схемой (core.* или без схемы в тестах на SQLite)."""
+    table, col = table_col.split(".")
+    return f"{TABLE_SCHEMA}.{table}.{col}" if TABLE_SCHEMA else f"{table}.{col}"
+
 
 
 # =====================================================================
@@ -51,7 +65,7 @@ def _enum(enum_cls) -> SAEnum:
         enum_cls,
         name=enum_cls.__name__.lower(),
         values_callable=lambda e: [m.value for m in e],
-        schema=CORE_SCHEMA,
+        schema=TABLE_SCHEMA,
     )
 
 
@@ -64,10 +78,10 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("email", name="uq_users_email"),
         UniqueConstraint("phone", name="uq_users_phone"),
-        {"schema": CORE_SCHEMA},
+        {"schema": TABLE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_PK_TYPE, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str] = mapped_column(String(255), nullable=False)
     phone: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -97,12 +111,12 @@ class Courier(Base):
     __tablename__ = "couriers"
     __table_args__ = (
         UniqueConstraint("user_id", name="uq_couriers_user_id"),
-        {"schema": CORE_SCHEMA},
+        {"schema": TABLE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_PK_TYPE, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
-        ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
+        ForeignKey(_fk("users.id"), ondelete="CASCADE"), nullable=False
     )
     shift_status: Mapped[ShiftStatus] = mapped_column(
         _enum(ShiftStatus), nullable=False, default=ShiftStatus.OFF
@@ -132,10 +146,10 @@ class Partner(Base):
     __tablename__ = "partners"
     __table_args__ = (
         UniqueConstraint("api_key", name="uq_partners_api_key"),
-        {"schema": CORE_SCHEMA},
+        {"schema": TABLE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_PK_TYPE, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     api_key: Mapped[str] = mapped_column(String(64), nullable=False)  # hash в реале
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
@@ -166,26 +180,34 @@ class Order(Base):
     (CHECK num_nonnulls(client_id, partner_id) = 1).
     """
     __tablename__ = "orders"
+    # Ровно один источник: клиент ИЛИ партнёр. num_nonnulls — postgres-функция,
+    # в тестах на SQLite constraint опускается (проверяется миграцией 0001).
     __table_args__ = (
         # Внешний номер должен быть уникален в рамках партнёра.
         UniqueConstraint("partner_id", "external_id", name="uq_orders_partner_external"),
-        # Ровно один источник: клиент ИЛИ партнёр.
-        CheckConstraint(
-            "num_nonnulls(client_id, partner_id) = 1",
-            name="orders_has_exactly_one_source",
+        # Ровно один источник: клиент ИЛИ партнёр (в SQLite-тестах — без CHECK).
+        *(
+            [
+                CheckConstraint(
+                    "num_nonnulls(client_id, partner_id) = 1",
+                    name="orders_has_exactly_one_source",
+                )
+            ]
+            if TABLE_SCHEMA
+            else []
         ),
-        {"schema": CORE_SCHEMA},
+        {"schema": TABLE_SCHEMA},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_PK_TYPE, primary_key=True, autoincrement=True)
     client_id: Mapped[Optional[int]] = mapped_column(
-        ForeignKey("core.users.id", ondelete="SET NULL"), nullable=True
+        ForeignKey(_fk("users.id"), ondelete="SET NULL"), nullable=True
     )
     courier_id: Mapped[Optional[int]] = mapped_column(
-        ForeignKey("core.couriers.id", ondelete="SET NULL"), nullable=True
+        ForeignKey(_fk("couriers.id"), ondelete="SET NULL"), nullable=True
     )
     partner_id: Mapped[Optional[int]] = mapped_column(
-        ForeignKey("core.partners.id", ondelete="SET NULL"), nullable=True
+        ForeignKey(_fk("partners.id"), ondelete="SET NULL"), nullable=True
     )
     external_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
@@ -232,11 +254,11 @@ class Order(Base):
 class StatusHistory(Base):
     """Журнал переходов статуса заказа (для аудита и аналитики)."""
     __tablename__ = "status_history"
-    __table_args__ = ({"schema": CORE_SCHEMA},)
+    __table_args__ = ({"schema": TABLE_SCHEMA},)
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_PK_TYPE, primary_key=True, autoincrement=True)
     order_id: Mapped[int] = mapped_column(
-        ForeignKey("core.orders.id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey(_fk("orders.id"), ondelete="CASCADE"), nullable=False, index=True
     )
     from_status: Mapped[Optional[OrderStatus]] = mapped_column(_enum(OrderStatus), nullable=True)
     to_status: Mapped[OrderStatus] = mapped_column(_enum(OrderStatus), nullable=False)
@@ -261,4 +283,4 @@ class OutboxEvent(Base, OutboxEventMixin):
     created_at, published_at). Лишних полей не добавляем.
     """
     __tablename__ = "outbox_events"
-    __table_args__ = ({"schema": CORE_SCHEMA},)
+    __table_args__ = ({"schema": TABLE_SCHEMA},)
