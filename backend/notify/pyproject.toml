@@ -14,3 +14,9 @@ dependencies = [
     "alembic>=1.20.1",
     "pyjwt>=2.15.1",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# CI запускает pytest из backend/notify; добавляем корень сервиса в sys.path,
+# чтобы тесты видели пакет `app` (аналогично backend/core/pyproject.toml).
+pythonpath = ["."]
