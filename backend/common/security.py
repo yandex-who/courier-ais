@@ -64,6 +64,7 @@ def _create_token(
     typ: str,
     ttl_minutes: int,
     courier_id: Optional[int],
+    algorithm: str = "HS256", 
 ) -> str:
     """Общий выпуск JWT. role — строка или Role-enum."""
     now = datetime.now(timezone.utc)
@@ -98,12 +99,13 @@ def create_refresh_token(
     secret: str,
     ttl_minutes: int = DEFAULT_REFRESH_TTL_MINUTES,
     courier_id: Optional[int] = None,
+    algorithm: str = "HS256",
 ) -> str:
     """Выпустить refresh-токен (typ=refresh). TTL без потолка: 30 дней живут 30 дней."""
     return _create_token(user_id, role, secret, TYPE_REFRESH, ttl_minutes, courier_id)
 
 
-def _decode_token(token: str, secret: str) -> TokenData:
+def _decode_token(token: str, secret: str, algorithm: str = "HS256") -> TokenData:
     """Проверить подпись и срок, собрать TokenData. Бросает TokenError."""
     try:
         payload = jwt.decode(token, secret, algorithms=["HS256"])
@@ -131,7 +133,7 @@ def _decode_token(token: str, secret: str) -> TokenData:
     )
 
 
-def decode_access_token(token: str, secret: str) -> TokenData:
+def decode_access_token(token: str, secret: str, algorithm: str = "HS256") -> TokenData:
     """Проверить access-токен (typ=access). Refresh-токен здесь отклоняется."""
     data = _decode_token(token, secret)
     if data.typ != TYPE_ACCESS:
@@ -139,7 +141,7 @@ def decode_access_token(token: str, secret: str) -> TokenData:
     return data
 
 
-def decode_refresh_token(token: str, secret: str) -> TokenData:
+def decode_refresh_token(token: str, secret: str, algorithm: str = "HS256") -> TokenData:
     """Проверить refresh-токен (typ=refresh). Access-токен здесь отклоняется."""
     data = _decode_token(token, secret)
     if data.typ != TYPE_REFRESH:
