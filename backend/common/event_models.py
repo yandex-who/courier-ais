@@ -27,6 +27,9 @@ class OrderSnapshot(BaseModel):
     partner_id: int | None = None
     external_id: str | None = None  # внешний номер заказа партнёра
     courier_id: int | None = None
+    # core.users.id назначенного курьера. Нужен уведомлениям: courier_id — это
+    # core.couriers.id, и использовать его как users.id нельзя. Заполняет core.
+    courier_user_id: int | None = None
     pickup: Address
     dropoff: Address
     recipient_phone: str
@@ -56,6 +59,8 @@ class OrderReleased(EventPayload):
     event_type: ClassVar[str] = "order.released"
     order: OrderSnapshot
     previous_courier_id: int
+    # core.users.id снятого курьера (см. courier_user_id в OrderSnapshot).
+    previous_courier_user_id: int | None = None
     initiator: Initiator
     reason: str | None = None
 

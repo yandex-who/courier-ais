@@ -31,6 +31,20 @@ def test_assigned_event_type():
     assert env.event_type == "order.assigned"
 
 
+def test_courier_user_id_is_part_of_snapshot_contract():
+    env = EventEnvelope.wrap(
+        OrderAssigned(
+            order=snapshot(courier_id=5, courier_user_id=42),
+            courier_id=5,
+            initiator=Initiator.SYSTEM,
+        ),
+        "core",
+    )
+    parsed = EventEnvelope.model_validate_json(env.model_dump_json()).parse()
+    assert parsed.order.courier_id == 5
+    assert parsed.order.courier_user_id == 42
+
+
 def test_unknown_event_type_fails():
     env = EventEnvelope(event_type="nope", producer="x", payload={})
     with pytest.raises(ValueError):
