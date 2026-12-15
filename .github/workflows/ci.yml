@@ -124,16 +124,17 @@ jobs:
 
       - name: Init postgres
         env:
+          PGHOST: localhost
+          PGPORT: "5432"
           PGPASSWORD: pass
           POSTGRES_DB: db
           POSTGRES_USER: user
+          POSTGRES_PASSWORD: pass
           CORE_DB_PASSWORD: core_pass
           DISPATCH_DB_PASSWORD: dispatch_pass
           TRACKING_DB_PASSWORD: tracking_pass
           NOTIFY_DB_PASSWORD: notify_pass
-        run: |
-          psql -h localhost -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 \
-            -f "${{ github.workspace }}/deploy/postgres/init.sh"
+        run: bash "${{ github.workspace }}/deploy/postgres/init.sh"
 
       - uses: astral-sh/setup-uv@v6
         with:
