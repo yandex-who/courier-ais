@@ -4,22 +4,30 @@
 токен всё равно истечёт). Тесты/локальный старт без Redis: in-memory
 словарь с ленивой чисткой протухших записей — одинаковый контракт.
 
+Контракт асинхронный (ревью: методы звали async-клиент без await —
+setex возвращал несохранённую coroutine, а bool(coroutine) == True
+объявлял любой токен отозванным). Клиент создаётся через redis.asyncio,
+поэтому revoke/is_revoked — корутины: вызывать только с `await`.
+
 Почему ключ «до exp токена», а не навсегда: отзыв нужен ровно на срок
 жизни токена; дольше хранить нет смысла (двойная бухгалтерия).
 """
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 
 
-class RevocationStore:
-    """Контракт: revoke(jti, ttl) / is_revoked(jti)."""
+class RevocationStore(ABC):
+    """Async-контракт: `await revoke(jti, ttl)` / `await is_revoked(jti)`."""
 
-    def revoke(self, jti: str, ttl_seconds: int) -> None:
-        raise NotImplementedError
+    @abstractmethod
+    async def revoke(self, jti: str, ttl_seconds: int) -> None:
+        """Отозвать jti на ttl_seconds секунд (до exp токена)."""
 
-    def is_revoked(self, jti: str) -> bool:
-        raise NotImplementedError
+    @abstractmethod
+    async def is_revoked(self, jti: str) -> bool:
+        """True, если jti отозван и срок отзыва ещё не истёк."""
 
 
 class InMemoryRevocationStore(RevocationStore):
@@ -28,10 +36,10 @@ class InMemoryRevocationStore(RevocationStore):
     def __init__(self) -> None:
         self._revoked: dict[str, datetime] = {}
 
-    def revoke(self, jti: str, ttl_seconds: int) -> None:
+    async def revoke(self, jti: str, ttl_seconds: int) -> None:
         self._revoked[jti] = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
 
-    def is_revoked(self, jti: str) -> bool:
+    async def is_revoked(self, jti: str) -> bool:
         until = self._revoked.get(jti)
         if until is None:
             return False
@@ -47,20 +55,20 @@ class RedisRevocationStore(RevocationStore):
     def __init__(self, redis_client) -> None:
         self.redis = redis_client
 
-    def revoke(self, jti: str, ttl_seconds: int) -> None:
+    async def revoke(self, jti: str, ttl_seconds: int) -> None:
         if ttl_seconds > 0:
-            self.redis.setex(f"revoked:{jti}", ttl_seconds, "1")
+            await self.redis.setex(f"revoked:{jti}", ttl_seconds, "1")
 
-    def is_revoked(self, jti: str) -> bool:
-        return bool(self.redis.exists(f"revoked:{jti}"))
+    async def is_revoked(self, jti: str) -> bool:
+        return bool(await self.redis.exists(f"revoked:{jti}"))
 
 
 def create_revocation_store(redis_url: str | None):
     """Фабрика: Redis, если задан URL, иначе in-memory.
 
     Redis-клиент создаётся ленивый (lazy) — приложение стартует даже если
-    Redis ещё не поднялся, logout при недоступном Redis корректно отклоняет
-    токен (fail-safe в сторону безопасности).
+    Redis ещё не поднялся; при недоступном Redis logout возвращает 503
+    (fail-safe: не подтверждаем выход, если не можем сохранить отзыв).
     """
     if redis_url:
         try:
@@ -68,7 +76,6 @@ def create_revocation_store(redis_url: str | None):
 
             client = aioredis.from_url(redis_url, decode_responses=True)
             return RedisRevocationStore(client)
-    #     noqa: пробуем собрать
         except Exception:
-            pass
+            pass  # не собрали клиент (нет пакета/битый URL) — без Redis
     return InMemoryRevocationStore()

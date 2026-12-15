@@ -46,7 +46,7 @@ async def get_token_data(
         token_data = decode_access_token(authorization.credentials, JWT_SECRET)
     except TokenError:
         raise _unauthorized("Invalid or expired token")
-    if token_data.jti and revocation_store.is_revoked(token_data.jti):
+    if token_data.jti and await revocation_store.is_revoked(token_data.jti):
         raise _unauthorized("Token has been revoked")
     return token_data
 

@@ -65,6 +65,15 @@ class LoginRequest(BaseModel):
     email: str = Field(..., examples=["user@example.com"])
     password: str = Field(..., min_length=1, examples=["SuperPassword123"])
 
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        # Регистрация приводит email к нижнему регистру, а поиск в БД —
+        # точный: логин обязан нормализовать так же, иначе пользователь,
+        # зарегистрировавшийся как Ivan@Example.COM, не сможет войти
+        # с тем же написанием (ревью: 401 Invalid credentials).
+        return v.strip().lower()
+
 
 class TokenResponse(BaseModel):
     """Ответ с токенами.

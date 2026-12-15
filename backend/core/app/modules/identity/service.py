@@ -136,7 +136,7 @@ class IdentityService:
         затем отзывается, а пользователю выдаётся новая пара.
         Access-токен здесь не принимается (typ=access -> Invalid refresh token).
         """
-        token_data = self._decode_refresh_checked(refresh_token)
+        token_data = await self._decode_refresh_checked(refresh_token)
 
         user = await self.user_repo.get_user_by_id(token_data.user_id)
         if not user:
@@ -145,7 +145,7 @@ class IdentityService:
         new_tokens = await self._issue_tokens(user)
 
         # Ротация: старый refresh больше не работает.
-        self._revoke_by_token_data(token_data)
+        await self._revoke_by_token_data(token_data)
         return new_tokens
 
     async def logout(self, refresh_token: str) -> LogoutResponse:
@@ -159,32 +159,37 @@ class IdentityService:
         except TokenError:
             raise IdentityError("Invalid refresh token")
 
-        if self.revocation.is_revoked(token_data.jti):
+        if await self.revocation.is_revoked(token_data.jti):
             return LogoutResponse(revoked=False, detail="Already logged out")
 
-        self._revoke_by_token_data(token_data)
+        await self._revoke_by_token_data(token_data)
         return LogoutResponse(revoked=True, detail="Logged out")
 
     # ------------------------------------------------------------------
     # Внутренние хелперы
     # ------------------------------------------------------------------
 
-    def _decode_refresh_checked(self, refresh_token: str) -> TokenData:
+    async def _decode_refresh_checked(self, refresh_token: str) -> TokenData:
         """Проверить refresh: подпись, typ=refresh, не отозван."""
         try:
             token_data = decode_refresh_token(refresh_token, JWT_SECRET)
         except TokenError:
             raise IdentityError("Invalid refresh token")
-        if not token_data.jti or self.revocation.is_revoked(token_data.jti):
+        if not token_data.jti or await self.revocation.is_revoked(token_data.jti):
             # Отозванный refresh — попытка повторного использования.
             raise IdentityError("Refresh token revoked")
         return token_data
 
-    def _revoke_by_token_data(self, token_data: TokenData) -> None:
-        """Запомнить jti как отозванный до истечения exp токена."""
+    async def _revoke_by_token_data(self, token_data: TokenData) -> None:
+        """Запомнить jti как отозванный до истечения exp токена.
+
+        Контракт хранилища асинхронный (ревью): Redis-клиент — redis.asyncio,
+        revoke/is_revoked — корутины; синхронный вызов молча терял отзыв,
+        а bool(coroutine) объявлял любой токен отозванным.
+        """
         if token_data.jti and token_data.expires_at is not None:
             ttl = (token_data.expires_at - datetime_now()).total_seconds()
-            self.revocation.revoke(token_data.jti, max(int(ttl), 0))
+            await self.revocation.revoke(token_data.jti, max(int(ttl), 0))
 
 
 def datetime_now():
