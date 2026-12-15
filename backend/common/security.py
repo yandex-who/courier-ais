@@ -86,6 +86,7 @@ def create_access_token(
     secret: str,
     ttl_minutes: int = DEFAULT_ACCESS_TTL_MINUTES,
     courier_id: Optional[int] = None,
+    algorithm: str = "HS256",
 ) -> str:
     """Выпустить access-токен (typ=access)."""
     return _create_token(user_id, role, secret, TYPE_ACCESS, ttl_minutes, courier_id)
