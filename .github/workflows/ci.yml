@@ -132,7 +132,8 @@ jobs:
           TRACKING_DB_PASSWORD: tracking_pass
           NOTIFY_DB_PASSWORD: notify_pass
         run: |
-          psql -h localhost -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f deploy/postgres/init.sh
+          psql -h localhost -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 \
+            -f "${{ github.workspace }}/deploy/postgres/init.sh"
 
       - uses: astral-sh/setup-uv@v6
         with:
