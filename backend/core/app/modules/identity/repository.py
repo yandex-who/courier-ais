@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import User
+from app.db.models import Courier, User
 from app.modules.identity.schemas import RegisterRequest
 from app.modules.identity.security import hash_password
 
@@ -38,5 +38,17 @@ class UserRepository:
         """Получить пользователя по ID."""
         result = await self.session.execute(
             select(User).where(User.id == user_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_courier_profile_id(self, user_id: int) -> int | None:
+        """id профиля курьера (core.couriers.id) по users.id.
+
+        Может отсутствовать (онбординг не пройден) — тогда токен курьера
+        выпускается без courier_id claim, а модуль couriers при необходимости
+        достанет профиль из БД (DB-fallback).
+        """
+        result = await self.session.execute(
+            select(Courier.id).where(Courier.user_id == user_id)
         )
         return result.scalar_one_or_none()

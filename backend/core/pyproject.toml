@@ -1,6 +1,6 @@
 [project]
 name = "core"
-version = "0.1.0"
+version = "0.3.0"
 requires-python = ">=3.12"
 dependencies = [
     "aio-pika>=10.1.1",
@@ -20,6 +20,8 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    # aiosqlite: тесты поднимают in-memory SQLite вместо Postgres (conftest.py).
+    "aiosqlite>=0.20.0",
 ]
 
 [tool.pytest.ini_options]
@@ -27,3 +29,11 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# `common` лежит уровнем выше сервиса (backend/common) — добавляем родителя
+# в sys.path, чтобы pytest запускался без ручного PYTHONPATH.
+pythonpath = [".."]
+# Async-тесты сервисов работают без явных маркеров; HTTP-тесты — синхронный TestClient.
+asyncio_mode = "auto"
+# Явный scope цикла async-фикстур: гасит PytestDeprecationWarning
+# (pytest-asyncio >= 1.5) и фиксирует текущее поведение до смены дефолта.
+asyncio_default_fixture_loop_scope = "function"

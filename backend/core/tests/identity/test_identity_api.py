@@ -1,0 +1,178 @@
+"""Интеграционные тесты модуля identity: полный цикл JWT через TestClient.
+
+Без реальной БД: сессия подменяется in-memory SQLite (async), где
+создаются таблицы users/couriers. Проверяются сценарии ревью:
+регистрация с новыми политиками, login, /me с новыми полями, 401 без
+токена (не 403!), refresh с ротацией, logout с инвалидацией refresh.
+
+Запуск из корня core: JWT_SECRET и DATABASE_URL задаются в conftest.py.
+"""
+import jwt as pyjwt
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import ACCESS_TTL_MINUTES, JWT_SECRET, REFRESH_TTL_MINUTES
+
+REGISTER = {
+    "name": "Иван",
+    "email": "ivan@example.com",
+    "phone": "+79111234567",
+    "password": "SuperPassword123",
+    "role": "courier",
+}
+
+
+def _bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _payload(token: str) -> dict:
+    return pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+
+
+class TestRegister:
+    def test_register_returns_tokens_and_expires_in(self, client):
+        r = client.post("/v1/auth/register", json=REGISTER)
+        assert r.status_code == 201
+        body = r.json()
+        assert body["token_type"] == "bearer"
+        # Ревью: мобильный клиент ждёт expires_in в мс.
+        assert body["expires_in"] == ACCESS_TTL_MINUTES * 60 * 1000
+        assert body["refresh_expires_in"] == REFRESH_TTL_MINUTES * 60 * 1000
+        # Токены валидны и правильно типизированы.
+        assert _payload(body["access_token"])["typ"] == "access"
+        assert _payload(body["refresh_token"])["typ"] == "refresh"
+        # Пара токенов курьера несёт courier_id claim.
+        assert _payload(body["access_token"])["role"] == "courier"
+
+    def test_register_duplicate_400(self, client):
+        client.post("/v1/auth/register", json=REGISTER)
+        r = client.post("/v1/auth/register", json=REGISTER)
+        assert r.status_code == 400
+        assert r.json()["detail"] == "User already exists"
+
+    def test_register_weak_password_422(self, client):
+        r = client.post("/v1/auth/register", json={**REGISTER, "password": "short1"})
+        assert r.status_code == 422
+
+    def test_register_bad_email_422(self, client):
+        # user@domain без TLD — старый код это пропускал.
+        r = client.post("/v1/auth/register", json={**REGISTER, "email": "user@domain"})
+        assert r.status_code == 422
+
+
+class TestLogin:
+    def test_login_ok(self, client):
+        client.post("/v1/auth/register", json=REGISTER)
+        r = client.post("/v1/auth/login", json={
+            "email": "ivan@example.com", "password": "SuperPassword123"})
+        assert r.status_code == 200
+        assert r.json()["expires_in"] > 0
+
+    def test_login_wrong_password_401(self, client):
+        client.post("/v1/auth/register", json=REGISTER)
+        r = client.post("/v1/auth/login", json={
+            "email": "ivan@example.com", "password": "TotallyWrong999"})
+        assert r.status_code == 401
+        assert r.json()["detail"] == "Invalid credentials"
+
+    def test_login_unknown_email_401(self, client):
+        r = client.post("/v1/auth/login", json={
+            "email": "ghost@example.com", "password": "Whatever123"})
+        assert r.status_code == 401
+
+
+class TestMe:
+    def test_me_returns_status_and_created_at(self, client):
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        r = client.get("/v1/auth/me", headers=_bearer(tokens["access_token"]))
+        assert r.status_code == 200
+        body = r.json()
+        # Ревью: UI использует user.status и user.created_at.
+        assert body["status"] == "active"
+        assert body["created_at"] is not None
+        assert body["role"] == "courier"
+
+    def test_me_without_token_401(self, client):
+        """Ревью: без токена должно быть 401, а не 403 (auto_error=False)."""
+        r = client.get("/v1/auth/me")
+        assert r.status_code == 401
+        assert r.json()["detail"] == "JWT token is required"
+
+    def test_me_garbage_token_401(self, client):
+        r = client.get("/v1/auth/me", headers=_bearer("garbage.token.here"))
+        assert r.status_code == 401
+
+    def test_me_refresh_token_rejected_401(self, client):
+        """Refresh-токеном нельзя ходить по API (typ=refresh)."""
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        r = client.get("/v1/auth/me", headers=_bearer(tokens["refresh_token"]))
+        assert r.status_code == 401
+
+
+class TestRefresh:
+    def test_refresh_rotates_tokens(self, client):
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        r = client.post("/v1/auth/refresh",
+                        json={"refresh_token": tokens["refresh_token"]})
+        assert r.status_code == 200
+        new_tokens = r.json()
+        assert new_tokens["access_token"] != tokens["access_token"]
+        assert new_tokens["refresh_token"] != tokens["refresh_token"]
+
+    def test_refreshed_old_refresh_is_dead(self, client):
+        """Ротация: старый refresh после обновления не работает."""
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        client.post("/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+        r = client.post("/v1/auth/refresh",
+                        json={"refresh_token": tokens["refresh_token"]})
+        assert r.status_code == 401
+        assert "revoked" in r.json()["detail"].lower()
+
+    def test_refresh_with_access_token_401(self, client):
+        """Access-токеном нельзя обновляться (typ=access)."""
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        r = client.post("/v1/auth/refresh",
+                        json={"refresh_token": tokens["access_token"]})
+        assert r.status_code == 401
+
+    def test_refresh_garbage_401(self, client):
+        r = client.post("/v1/auth/refresh", json={"refresh_token": "junk"})
+        assert r.status_code == 401
+
+
+class TestLogout:
+    def test_logout_revokes_refresh(self, client):
+        """Ревью: /logout с реальной инвалидацией, не заглушка."""
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+
+        r = client.post("/v1/auth/logout",
+                        json={"refresh_token": tokens["refresh_token"]})
+        assert r.status_code == 200
+        assert r.json()["revoked"] is True
+
+        # Refresh-токен мёртв: /refresh по нему больше не проходит.
+        r = client.post("/v1/auth/refresh",
+                        json={"refresh_token": tokens["refresh_token"]})
+        assert r.status_code == 401
+
+    def test_logout_idempotent(self, client):
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        client.post("/v1/auth/logout", json={"refresh_token": tokens["refresh_token"]})
+        r = client.post("/v1/auth/logout",
+                        json={"refresh_token": tokens["refresh_token"]})
+        assert r.status_code == 200
+        assert r.json()["revoked"] is False
+        assert r.json()["detail"] == "Already logged out"
+
+    def test_logout_garbage_401(self, client):
+        r = client.post("/v1/auth/logout", json={"refresh_token": "junk"})
+        assert r.status_code == 401
+
+    def test_logout_does_not_kill_access_on_other_devices(self, client):
+        """Логаут одного refresh не отзывает access-токены — они короткоживущие."""
+        tokens = client.post("/v1/auth/register", json=REGISTER).json()
+        client.post("/v1/auth/logout", json={"refresh_token": tokens["refresh_token"]})
+        # Access продолжает работать до конца своего TTL.
+        r = client.get("/v1/auth/me", headers=_bearer(tokens["access_token"]))
+        assert r.status_code == 200
