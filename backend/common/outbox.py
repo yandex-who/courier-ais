@@ -21,7 +21,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, DateTime, String, Uuid, func, select
+from sqlalchemy import UUID, BigInteger, DateTime, String, Uuid, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
@@ -33,7 +33,8 @@ log = logging.getLogger(__name__)
 
 class OutboxEventMixin:
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    event_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
+    # event_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True),default=uuid.uuid4,nullable=False)
     event_type: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict] = mapped_column(JSONB)  # конверт целиком
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

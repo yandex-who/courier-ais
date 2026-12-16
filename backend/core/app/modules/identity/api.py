@@ -1,91 +1,127 @@
-"""
-Слой API модуля identity: аутентификация и доступ.
-Заглушки для OpenAPI v0 — логики нет, эндпойнты возвращают примеры.
-"""
-from datetime import datetime, timezone
+"""Слой API модуля identity: HTTP-маршруты /v1/auth/*.
 
-from fastapi import APIRouter
+По ревью: HTTPBearer(auto_error=False) и ручной ответ 401 при отсутствии
+токена — дефолт HTTPBearer(auto_error=True) на части версий FastAPI отвечал
+403 Forbidden вместо 401 Unauthorized (мобильный клиент ждёт именно 401
+для редиректа на логин). Общая 401-логика для всех модулей — app/dependencies.py.
+"""
+from __future__ import annotations
 
-from common.enums import Role
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.dependencies import (
+    get_current_user_id,
+    get_db_session,
+    revocation_store,
+)
 from app.modules.identity.schemas import (
     LoginRequest,
+    LogoutRequest,
+    LogoutResponse,
     MeResponse,
     RefreshRequest,
     RegisterRequest,
     TokenResponse,
 )
+from app.modules.identity.service import IdentityError, IdentityService
 
 router = APIRouter(prefix="/v1/auth", tags=["identity"])
 
 
+def _get_service(db: AsyncSession = Depends(get_db_session)) -> IdentityService:
+    return IdentityService(db, revocation_store)
+
+
 @router.post(
     "/register",
-    response_model=MeResponse,
-    status_code=201,
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
     summary="Регистрация пользователя",
-    description="Регистрация нового клиента или курьера. Заглушка — возвращает пример.",
+    description="Создаёт нового пользователя и выдаёт пару JWT токенов. "
+                "Email строго local@domain.tld, пароль — минимум 12 символов, "
+                "буквы и цифры.",
 )
-def register(req: RegisterRequest) -> MeResponse:
-    return MeResponse(
-        id=1,
-        name=req.name,
-        email=req.email,
-        phone=req.phone,
-        role=req.role,
-        status="active",
-        created_at=datetime.now(timezone.utc),
-    )
+async def register(
+    req: RegisterRequest, service: IdentityService = Depends(_get_service)
+) -> TokenResponse:
+    try:
+        return await service.register(req)
+    except IdentityError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post(
     "/login",
     response_model=TokenResponse,
     summary="Вход в систему",
+    description="Проверяет credentials и выдаёт пару JWT токенов "
+                "(expires_in — срок жизни access-токена в миллисекундах).",
 )
-def login(req: LoginRequest) -> TokenResponse:
-    return TokenResponse(
-        access_token="eyJhbGciOi.example-access-token",
-        refresh_token="eyJhbGciOi.example-refresh-token",
-        token_type="bearer",
-        expires_in=900,
-    )
+async def login(
+    req: LoginRequest, service: IdentityService = Depends(_get_service)
+) -> TokenResponse:
+    try:
+        return await service.login(req)
+    except IdentityError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
 
 
 @router.post(
     "/refresh",
     response_model=TokenResponse,
-    summary="Обновить access-токен",
+    summary="Обновить токены",
+    description="Принимает refresh-токен (typ=refresh), отзывает его (ротация) "
+                "и выдаёт новую пару. Access-токен здесь не принимается.",
 )
-def refresh(req: RefreshRequest) -> TokenResponse:
-    return TokenResponse(
-        access_token="eyJhbGciOi.new-access-token",
-        refresh_token="eyJhbGciOi.new-refresh-token",
-        token_type="bearer",
-        expires_in=900,
-    )
+async def refresh(
+    req: RefreshRequest, service: IdentityService = Depends(_get_service)
+) -> TokenResponse:
+    try:
+        return await service.refresh_tokens(req.refresh_token)
+    except IdentityError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
 
 
 @router.post(
     "/logout",
-    summary="Выйти",
-    description="Инвалидирует текущую пару токенов. Заглушка.",
+    response_model=LogoutResponse,
+    summary="Выход (инвалидация refresh-токена)",
+    description="Отзывает предъявленный refresh-токен по jti до истечения его "
+                "срока. Refresh одноразовый: новый выдаётся только на /refresh "
+                "(ротация). Повторный logout тем же токеном идемпотентен: "
+                "revoked=False. Невалидный токен — 401.",
+    responses={
+        401: {
+            "description": "Refresh-токен невалиден",
+            "content": {"application/json": {
+                "example": {"detail": "Invalid refresh token"}}},
+        },
+    },
 )
-def logout() -> dict:
-    return {"status": "ok"}
+async def logout(
+    req: LogoutRequest, service: IdentityService = Depends(_get_service)
+) -> LogoutResponse:
+    """Инвалидация refresh-токена (эндпойнт /logout из ревью)."""
+    try:
+        return await service.logout(req.refresh_token)
+    except IdentityError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
 
 
 @router.get(
     "/me",
     response_model=MeResponse,
     summary="Профиль текущего пользователя",
+    description="Данные авторизованного пользователя: id, имя, email, телефон, "
+                "роль, status (UI проверяет `user.status !== \"active\"`) и "
+                "created_at.",
 )
-def me() -> MeResponse:
-    return MeResponse(
-        id=1,
-        name="Иван Иванов",
-        email="ivan@example.com",
-        phone="+79111234567",
-        role=Role.CLIENT,
-        status="active",
-        created_at=datetime.now(timezone.utc),
-    )
+async def me(
+    user_id: int = Depends(get_current_user_id),
+    service: IdentityService = Depends(_get_service),
+) -> MeResponse:
+    try:
+        return await service.me(user_id)
+    except IdentityError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
