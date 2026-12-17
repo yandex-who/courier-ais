@@ -1,34 +1,38 @@
-"""Слой API модуля orders: HTTP-маршруты.
+"""Слой API модуля orders: HTTP-маршруты /v1/orders/*.
 
-Реальный эндпойнт: GET /v1/orders/{order_id} — карточка заказа с проверкой
-доступа «участников» (клиент-создатель, назначенный курьер, админ).
-Правила доступа и коды 401/403/404 — см. app/modules/orders/service.py.
+Все эндпойнты реальны, кроме GET /{order_id}/track: положение курьера и
+точный ETA отдаёт сервис tracking (WebSocket + Redis), пока он не готов —
+там осталась заглушка с пометкой в description.
 
-Остальные маршруты — заглушки OpenAPI v0 (в БД ничего не пишут),
-помечены «(заглушка)» в description.
+Права: создание/quote — только клиент; карточка — участники (клиент,
+назначенный курьер, админ); списки — клиент свои, админ все; PATCH и отмена —
+клиент-владелец/админ. Проверки прав и переходов — в service-слое
+(см. app/modules/orders/service.py), api мапит ошибки в 401/403/404/409.
 """
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.enums import OrderStatus
 from common.event_models import Address
 from app.dependencies import get_db_session, get_token_data
+from app.modules.orders.pricing import calculate_price
 from app.modules.orders.schemas import (
     CancelOrderRequest,
     CreateOrderRequest,
     OrderListResponse,
+    OrderQuoteResponse,
     OrderResponse,
     OrderShortResponse,
     OrderTrackResponse,
-    Parcel,
-    Recipient,
+    QuoteRequest,
+    UpdateOrderRequest,
 )
 from app.modules.orders.service import (
     AccessDeniedError,
     OrderNotFoundError,
     OrderService,
+    StatusConflictError,
 )
 
 router = APIRouter(prefix="/v1/orders", tags=["orders"])
@@ -43,29 +47,93 @@ async def get_current_user(token_data=Depends(get_token_data)) -> tuple[int, str
     return token_data.user_id, role_value
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
+def _require_role(role: str, allowed: tuple[str, ...]) -> None:
+    """403, если роль не входит в список допущенных к мутации."""
+    if role not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role {role!r} is not allowed for this action",
+        )
 
 
-def _example_order(order_id: int = 1050) -> OrderResponse:
-    """Заглушка: пример ответа для OpenAPI v0."""
-    return OrderResponse(
-        id=order_id,
-        status=OrderStatus.CREATED,
-        client_id=1,
-        partner_id=None,
-        external_id=None,
-        courier_id=None,
-        pickup=Address(text="Лиговский пр., д. 50", lat=59.9200, lon=30.3600),
-        dropoff=Address(text="Невский пр., д. 28", lat=59.9355, lon=30.3257, extra="подъезд 3, этаж 4"),
-        parcel=Parcel(weight_kg=2.5, length_cm=30, width_cm=20, height_cm=15, fragile=False),
-        recipient=Recipient(name="Иван Иванов", phone="+79111234567"),
-        comment=None,
-        is_test=False,
-        auto_assign_disabled=False,
-        expected_at=None,
-        created_at=_now(),
-        updated_at=_now(),
+def _card(order) -> OrderResponse:
+    """ORM → карточка. price_rub вычисляется на лету и подкладывается в
+    объект как обычный python-атрибут (не колонка БД) — так from_attributes
+    валидация его видит."""
+    calc = calculate_price(
+        Address.model_validate(order.pickup),
+        Address.model_validate(order.dropoff),
+        order.parcel.get("size", "M"),
+    )
+    order.price_rub = calc.price_rub
+    return OrderResponse.model_validate(order)
+
+
+def _short(order) -> OrderShortResponse:
+    """ORM → строка списка (короткое представление + цена)."""
+    calc = calculate_price(
+        Address.model_validate(order.pickup),
+        Address.model_validate(order.dropoff),
+        order.parcel.get("size", "M"),
+    )
+    return OrderShortResponse(
+        id=order.id,
+        status=order.status,
+        recipient_name=order.recipient.get("name", ""),
+        dropoff_text=order.dropoff.get("text", ""),
+        price_rub=calc.price_rub,
+        created_at=order.created_at,
+    )
+
+
+def _conflict(e: StatusConflictError) -> JSONResponse:
+    """409 с телом контракта {code, current_status, reason} (соглашение internal-api)."""
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={
+            "code": e.code,
+            "current_status": e.current_status.value
+            if hasattr(e.current_status, "value")
+            else e.current_status,
+            "reason": e.reason,
+        },
+    )
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Order not found"
+    )
+
+
+# ВАЖНО: /quote регистрируется до /{order_id}, иначе FastAPI сматчит
+# POST /v1/orders/quote как order_id="quote" и отдаст 422.
+
+
+@router.post(
+    "/quote",
+    response_model=OrderQuoteResponse,
+    summary="Расчёт стоимости и ETA (предпросмотр)",
+    description="Считает стоимость и оценку времени для формы нового заказа "
+                "БЕЗ создания заказа: база + за каждый начавшийся км × "
+                "коэффициент размера (S/M/L); расстояние — по прямой между "
+                "точками забора и доставки. Точный ETA придёт событием "
+                "`order.eta_changed` после создания, здесь — запасной расчёт. "
+                "Только роль `client`.",
+)
+async def quote_order(
+    req: QuoteRequest,
+    user: tuple[int, str] = Depends(get_current_user),
+) -> OrderQuoteResponse:
+    """Расчёт без записи в БД — мутаций нет, сессия не нужна."""
+    user_id, role = user
+    _require_role(role, ("client",))
+    calc = calculate_price(req.pickup, req.dropoff, req.parcel.size)
+    return OrderQuoteResponse(
+        price_rub=calc.price_rub,
+        distance_km=calc.distance_km,
+        eta_minutes=calc.eta_minutes,
+        size=req.parcel.size,
     )
 
 
@@ -74,25 +142,89 @@ def _example_order(order_id: int = 1050) -> OrderResponse:
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Создать заказ (клиент)",
-    description="Создаёт новый заказ от лица авторизованного клиента. "
-                "**(заглушка)** — возвращает пример ответа, в БД ничего не пишет.",
+    description="""
+Создаёт заказ от лица авторизованного клиента: заказ, запись в журнале
+статусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией
+(откат не оставляет полузаписей). Стоимость считается на лету и не хранится.
+
+Только роль `client` (партнёры создают заказы через свой модуль по api-key,
+админ заказы не создаёт).
+""",
+    responses={
+        401: {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {"application/json": {
+                "example": {"detail": "Invalid or expired token"}}},
+        },
+        403: {
+            "description": "Роль не client",
+            "content": {"application/json": {
+                "example": {"detail": "Role 'admin' is not allowed for this action"}}},
+        },
+    },
 )
-def create_order(req: CreateOrderRequest) -> OrderResponse:
-    return _example_order()
+async def create_order(
+    req: CreateOrderRequest,
+    user: tuple[int, str] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> OrderResponse:
+    user_id, role = user
+    _require_role(role, ("client",))
+    service = OrderService(db)
+    order = await service.create_order(req, user_id)
+    return _card(order)
 
 
 @router.get(
     "",
     response_model=OrderListResponse,
-    summary="Список заказов клиента",
-    description="Возвращает пагинированный список заказов текущего клиента. **(заглушка)**",
+    summary="Список заказов (клиент — свои, админ — все)",
+    description="""
+Пагинированный список заказов. Клиент видит только СВОИ заказы, админ —
+все (проверка права «клиент видит только свои» — в service-слое).
+
+Фильтры:
+- `scope=active` — в работе (created/assigned/picked_up/in_transit);
+- `scope=history` — завершённые (delivered/cancelled);
+- без scope — все; `status` уточняет конкретный статус внутри скоупа.
+
+Курьеру список закрыт (403): его заказы — GET /v1/couriers/orders.
+""",
 )
-def list_orders(
+async def list_orders(
+    user: tuple[int, str] = Depends(get_current_user),
     page: int = Query(1, ge=1, examples=[1]),
     page_size: int = Query(20, ge=1, le=100, examples=[20]),
-    status_filter: OrderStatus | None = Query(None, alias="status", examples=["in_transit"]),
+    scope: str | None = Query(
+        None,
+        pattern="^(active|history)$",
+        examples=["active"],
+        description="active — в работе, history — завершённые",
+    ),
+    status_filter: OrderStatus | None = Query(
+        None, alias="status", examples=["in_transit"]
+    ),
+    db: AsyncSession = Depends(get_db_session),
 ) -> OrderListResponse:
-    return OrderListResponse(items=[], total=0, page=page, page_size=page_size)
+    user_id, role = user
+    service = OrderService(db)
+    try:
+        orders, total = await service.list_orders(
+            user_id,
+            role,
+            scope=scope,
+            status_filter=status_filter,
+            page=page,
+            page_size=page_size,
+        )
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    return OrderListResponse(
+        items=[_short(o) for o in orders],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get(
@@ -100,7 +232,8 @@ def list_orders(
     response_model=OrderResponse,
     summary="Карточка заказа (участники: клиент, назначенный курьер, админ)",
     description="""
-Возвращает полную карточку заказа по id. Требуется Bearer JWT.
+Возвращает полную карточку заказа по id (со стоимостью, вычисляемой на лету).
+Требуется Bearer JWT.
 
 **Правила доступа (участники заказа):**
 - `client` — заказ, который он создал (`orders.client_id` = его `users.id`);
@@ -148,29 +281,134 @@ async def get_order(
     except AccessDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except OrderNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Order not found"
-        )
-    return OrderResponse.model_validate(order)
+        raise _not_found()
+    return _card(order)
+
+
+@router.patch(
+    "/{order_id}",
+    response_model=OrderResponse,
+    summary="Изменить заказ (до «Забран»)",
+    description="""
+Изменение содержимого доставки: адреса, посылка, получатель, комментарий.
+Доступно, пока заказ в статусе `created`/`assigned` — после «Забран»
+посылка уже у курьера и изменение отклоняется `409` (`order_not_editable`).
+
+Права: клиент-владелец или админ. Событие не публикуется — контракта
+`order.updated` нет, а контракты меняются только через PR в `common`.
+""",
+    responses={
+        401: {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {"application/json": {
+                "example": {"detail": "Invalid or expired token"}}},
+        },
+        403: {
+            "description": "Роль не допущена (курьер) или чужой профиль",
+            "content": {"application/json": {
+                "example": {"detail": "Courier role cannot edit orders"}}},
+        },
+        404: {
+            "description": "Заказ не существует или не ваш (не раскрываем)",
+            "content": {"application/json": {
+                "example": {"detail": "Order not found"}}},
+        },
+        409: {
+            "description": "Заказ уже «Забран»/в пути/завершён — изменение недоступно",
+            "content": {"application/json": {
+                "example": {
+                    "code": "order_not_editable",
+                    "current_status": "picked_up",
+                    "reason": "Order can be edited only before pickup",
+                }}},
+        },
+    },
+)
+async def update_order(
+    order_id: int,
+    req: UpdateOrderRequest,
+    user: tuple[int, str] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> OrderResponse:
+    user_id, role = user
+    service = OrderService(db)
+    try:
+        order = await service.update_order(order_id, user_id, role, req)
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except OrderNotFoundError:
+        raise _not_found()
+    except StatusConflictError as e:
+        return _conflict(e)  # type: ignore[return-value]
+    return _card(order)
 
 
 @router.post(
     "/{order_id}/cancel",
     response_model=OrderResponse,
-    summary="Отменить заказ",
-    description="Отмена заказа клиентом/партнёром/админом по правилам статус-машины. **(заглушка)**",
+    summary="Отменить заказ (клиент/админ)",
+    description="""
+Отмена с ОБЯЗАТЕЛЬНОЙ причиной. Клиент отменяет свой заказ до «Забран»
+(после — `409`); админ — на любом статусе, кроме «Доставлен». Курьер
+заказы не отменяет (`403`).
+
+История и событие `order.status_changed` (new_status=`cancelled`,
+comment=причина) пишутся одной транзакцией.
+""",
+    responses={
+        401: {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {"application/json": {
+                "example": {"detail": "Invalid or expired token"}}},
+        },
+        403: {
+            "description": "Роль не допущена (курьер / партнёр без JWT)",
+            "content": {"application/json": {
+                "example": {"detail": "Courier role required to cancel orders"}}},
+        },
+        404: {
+            "description": "Заказ не существует или не ваш",
+            "content": {"application/json": {
+                "example": {"detail": "Order not found"}}},
+        },
+        409: {
+            "description": "Отмена недопустима по статус-машине (например, после «Забран»)",
+            "content": {"application/json": {
+                "example": {
+                    "code": "invalid_transition",
+                    "current_status": "picked_up",
+                    "reason": "'client' не может отменить заказ в статусе 'picked_up'",
+                }}},
+        },
+    },
 )
-def cancel_order(order_id: int, req: CancelOrderRequest) -> OrderResponse:
-    order = _example_order(order_id)
-    order.status = OrderStatus.CANCELLED
-    return order
+async def cancel_order(
+    order_id: int,
+    req: CancelOrderRequest,
+    user: tuple[int, str] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> OrderResponse:
+    user_id, role = user
+    service = OrderService(db)
+    try:
+        order = await service.cancel_order(order_id, user_id, role, req.reason)
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except OrderNotFoundError:
+        raise _not_found()
+    except StatusConflictError as e:
+        return _conflict(e)  # type: ignore[return-value]
+    return _card(order)
 
 
 @router.get(
     "/{order_id}/track",
     response_model=OrderTrackResponse,
     summary="Отследить заказ",
-    description="Текущая геопозиция курьера и ETA для заказа в доставке. **(заглушка)**",
+    description="Текущая геопозиция курьера и ETA для заказа в доставке. "
+                "**(заглушка)** — реальное положение и ETA отдаёт сервис "
+                "tracking (WebSocket + Redis); эндпойнт останется как "
+                "REST-фолбэк для карточки заказа.",
 )
 def track_order(order_id: int) -> OrderTrackResponse:
     return OrderTrackResponse(

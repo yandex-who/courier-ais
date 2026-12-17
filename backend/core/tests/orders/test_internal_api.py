@@ -1,0 +1,261 @@
+"""Внутренние ручки /internal/* (соглашение internal-api v0, вызывают
+dispatch и tracking). Открыты только внутри docker-сети, из OpenAPI скрыты.
+
+Проверяются: assign (200/409/404, строка блокируется, событие order.assigned),
+pending (фильтры НЭ8/ФТ-25, старые первыми), participant (маппинг users.id →
+couriers.id, «не участник» — 200), активные заказы курьера.
+"""
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from common.enums import Initiator, OrderStatus
+from common.event_models import EventEnvelope, OrderAssigned, OrderSnapshot
+
+from tests.orders.conftest import (
+    db_snapshot,
+    register,
+    seed_courier_profile,
+    seed_order,
+    user_id_of,
+)
+
+
+@pytest.fixture()
+def seeded(client: TestClient):
+    maria = register(client, "Мария", "maria@example.com", "+79117770001", "client")
+    ivan = register(client, "Иван", "ivan@example.com", "+79111234567", "courier")
+    petr = register(client, "Пётр", "petr@example.com", "+79119876543", "courier")
+    courier_no_profile = register(client, "Олег", "oleg@example.com", "+79117770003", "courier")
+    admin = register(client, "Админ", "admin@example.com", "+79117770002", "admin")
+
+    maria_uid = user_id_of(maria["access_token"])
+    ivan_uid = user_id_of(ivan["access_token"])
+    petr_uid = user_id_of(petr["access_token"])
+    courier_no_profile_uid = user_id_of(courier_no_profile["access_token"])
+
+    ivan_profile = seed_courier_profile(ivan_uid)
+    petr_profile = seed_courier_profile(petr_uid)
+
+    return {
+        "maria": maria, "ivan": ivan, "petr": petr,
+        "courier_no_profile": courier_no_profile, "admin": admin,
+        "maria_uid": maria_uid, "ivan_uid": ivan_uid, "petr_uid": petr_uid,
+        "courier_no_profile_uid": courier_no_profile_uid,
+        "ivan_profile": ivan_profile, "petr_profile": petr_profile,
+    }
+
+
+def _assign(client, order_id, courier_id, initiator="system"):
+    return client.post(f"/internal/orders/{order_id}/assign",
+                       json={"courier_id": courier_id, "initiator": initiator})
+
+
+class TestAssign:
+    def test_assign_created_order(self, client, seeded):
+        maria_uid = seeded["maria_uid"]
+        oid = seed_order(client_id=maria_uid, status="created")
+
+        r = _assign(client, oid, seeded["ivan_profile"])
+        assert r.status_code == 200, r.text
+        assert r.json() == {"order_id": oid, "status": "assigned"}
+
+        # Назначение + журнал + событие — одной транзакцией.
+        orders, history, outbox = db_snapshot()
+        order = next(o for o in orders if o.id == oid)
+        assert order.status == OrderStatus.ASSIGNED
+        assert order.courier_id == seeded["ivan_profile"]
+
+        h = next(x for x in history if x.order_id == oid)
+        assert h.from_status == OrderStatus.CREATED
+        assert h.to_status == OrderStatus.ASSIGNED
+        assert h.initiator == Initiator.SYSTEM
+
+        assigned = [row for row in outbox if row.event_type == "order.assigned"]
+        assert len(assigned) == 1
+        payload = EventEnvelope.model_validate(assigned[0].payload).parse()
+        assert isinstance(payload, OrderAssigned)
+        assert payload.courier_id == seeded["ivan_profile"]
+        assert payload.initiator == Initiator.SYSTEM
+        assert payload.order.order_id == oid
+        assert payload.order.courier_id == seeded["ivan_profile"]
+
+    def test_second_assign_conflicts_409(self, client, seeded):
+        """Два подряд назначения: первый — 200, второй видит не-created → 409.
+
+        Это логика из критерия «два параллельных assign — ровно один 200»
+        (НЭ7): конкурентность обеспечивает SELECT ... FOR UPDATE на Postgres —
+        вторая транзакция ждёт первую и читает уже назначенный заказ. На
+        SQLite (эти тесты) диалект молча игнорирует FOR UPDATE, поэтому
+        честную гонку тут не воспроизвести — проверяем защиту по статусу.
+        """
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        first = _assign(client, oid, seeded["ivan_profile"])
+        assert first.status_code == 200
+
+        second = _assign(client, oid, seeded["petr_profile"])
+        assert second.status_code == 409
+        body = second.json()
+        assert body["code"] == "order_not_assignable"
+        assert body["current_status"] == "assigned"
+        assert body["reason"] == "Order is not in 'created' status"
+
+        # В базе — назначение только первого курьера, ровно одно событие.
+        orders, _, outbox = db_snapshot()
+        order = next(o for o in orders if o.id == oid)
+        assert order.courier_id == seeded["ivan_profile"]
+        assigned = [row for row in outbox if row.event_type == "order.assigned"]
+        assert len(assigned) == 1
+
+    @pytest.mark.parametrize("status", ["assigned", "picked_up", "in_transit", "delivered", "cancelled"])
+    def test_assign_non_created_409(self, client, seeded, status):
+        oid = seed_order(client_id=seeded["maria_uid"], status=status)
+        r = _assign(client, oid, seeded["ivan_profile"])
+        assert r.status_code == 409
+        assert r.json()["current_status"] == status
+
+    def test_assign_missing_order_404(self, client, seeded):
+        r = _assign(client, 999999, seeded["ivan_profile"])
+        assert r.status_code == 404
+
+    def test_assign_bad_initiator_422(self, client, seeded):
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = _assign(client, oid, seeded["ivan_profile"], initiator="client")
+        assert r.status_code == 422
+
+
+class TestPending:
+    def test_only_created_non_test_auto(self, client, seeded):
+        uid = seeded["maria_uid"]
+        old = seed_order(client_id=uid, status="created")     # подойдёт
+        seed_order(client_id=uid, status="created", is_test=True)  # НЭ8 — нет
+        seed_order(client_id=uid, status="created", auto_assign_disabled=True)  # НЭ7 — нет
+        seed_order(client_id=uid, status="assigned")          # уже назначен — нет
+        seed_order(client_id=uid, status="cancelled")         # отменён — нет
+
+        r = client.get("/internal/orders/pending")
+        assert r.status_code == 200
+        snaps = r.json()
+        assert [s["order_id"] for s in snaps] == [old]
+        assert snaps[0]["status"] == "created"
+        assert snaps[0]["source"] == "client"
+
+    def test_oldest_first_and_limit(self, client, seeded):
+        uid = seeded["maria_uid"]
+        first = seed_order(client_id=uid, status="created")
+        second = seed_order(client_id=uid, status="created")
+
+        r_all = client.get("/internal/orders/pending")
+        ids = [s["order_id"] for s in r_all.json()]
+        assert ids == [first, second]  # FIFO по возрасту (ФТ-25)
+
+        r_one = client.get("/internal/orders/pending?limit=1")
+        assert [s["order_id"] for s in r_one.json()] == [first]
+
+    def test_snapshot_contract_fields(self, client, seeded):
+        uid = seeded["maria_uid"]
+        seed_order(client_id=uid, status="created")
+        snap = client.get("/internal/orders/pending").json()[0]
+        assert set(snap.keys()) == set(OrderSnapshot.model_fields.keys())
+        assert snap["pickup"]["text"] == "Лиговский пр., д. 50"
+        assert snap["recipient_phone"] == "+79112345678"
+
+
+class TestParticipant:
+    def test_client_owner_is_participant(self, client, seeded):
+        oid = seed_order(client_id=seeded["maria_uid"], status="in_transit")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": seeded["maria_uid"], "role": "client"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["is_participant"] is True
+        assert body["status"] == "in_transit"
+
+    def test_client_other_is_not(self, client, seeded):
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": 999999, "role": "client"})
+        assert r.status_code == 200
+        assert r.json()["is_participant"] is False  # штатный ответ, не 403
+
+    def test_courier_mapping_user_id_to_profile(self, client, seeded):
+        """user_id — users.id, а orders.courier_id — couriers.id: ядро
+        резолвит профиль и сравнивает уже с ним (правило соглашения)."""
+        oid = seed_order(client_id=seeded["maria_uid"],
+                         courier_id=seeded["ivan_profile"], status="assigned")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": seeded["ivan_uid"], "role": "courier"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["is_participant"] is True
+        assert body["courier_id"] == seeded["ivan_profile"]  # couriers.id
+
+    def test_courier_without_profile_not_participant(self, client, seeded):
+        oid = seed_order(client_id=seeded["maria_uid"],
+                         courier_id=seeded["ivan_profile"], status="assigned")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": seeded["courier_no_profile_uid"], "role": "courier"})
+        assert r.status_code == 200
+        assert r.json()["is_participant"] is False
+
+    def test_admin_always_participant(self, client, seeded):
+        admin_uid = user_id_of(seeded["admin"]["access_token"])
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": admin_uid, "role": "admin"})
+        assert r.status_code == 200
+        assert r.json()["is_participant"] is True
+
+    def test_partner_order_client_role_not_participant(self, client, seeded):
+        """Партнёрский заказ: client_id NULL — для роли client это false, не 404."""
+        oid = seed_order(client_id=None, partner_id=5, status="created")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": seeded["maria_uid"], "role": "client"})
+        assert r.status_code == 200
+        assert r.json()["is_participant"] is False
+
+    def test_unassigned_order_courier_role_false(self, client, seeded):
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": seeded["ivan_uid"], "role": "courier"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["is_participant"] is False
+        assert body["courier_id"] is None
+
+    def test_bad_role_422(self, client, seeded):
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = client.get(f"/internal/orders/{oid}/participant",
+                       params={"user_id": 1, "role": "partner"})
+        assert r.status_code == 422
+
+    def test_missing_order_404(self, client, seeded):
+        r = client.get("/internal/orders/999999/participant",
+                       params={"user_id": 1, "role": "client"})
+        assert r.status_code == 404
+
+
+class TestCourierActiveOrders:
+    def test_only_active_of_this_courier(self, client, seeded):
+        oid1 = seed_order(client_id=seeded["maria_uid"],
+                          courier_id=seeded["ivan_profile"], status="assigned")
+        oid2 = seed_order(client_id=seeded["maria_uid"],
+                          courier_id=seeded["ivan_profile"], status="in_transit")
+        seed_order(client_id=seeded["maria_uid"],
+                   courier_id=seeded["ivan_profile"], status="delivered")  # скрыт
+        seed_order(client_id=seeded["maria_uid"],
+                   courier_id=seeded["petr_profile"], status="assigned")   # чужой
+
+        r = client.get(f"/internal/couriers/{seeded['ivan_profile']}/orders/active")
+        assert r.status_code == 200
+        ids = [s["order_id"] for s in r.json()]
+        assert sorted(ids) == sorted([oid1, oid2])
+        for s in r.json():
+            assert s["courier_id"] == seeded["ivan_profile"]
+            assert s["status"] in ("assigned", "in_transit")
+
+    def test_empty_list_for_unknown_courier(self, client, seeded):
+        r = client.get("/internal/couriers/999999/orders/active")
+        assert r.status_code == 200
+        assert r.json() == []

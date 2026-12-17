@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Курьерская АИС: Ядро",
-    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.3): аутентификация (register/login/refresh/logout/me), карточка заказа GET /v1/orders/{order_id} (участники: клиент-создатель, назначенный курьер, админ), GET /v1/couriers/orders (активные заказы курьера), GET /v1/couriers/orders/{order_id} (карточка назначенного заказа). Остальные эндпойнты — заглушки OpenAPI (помечены «(заглушка)»).",
-    "version": "0.3.0"
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.4):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- внутренние ручки для dispatch/tracking: assign (200/409, FOR UPDATE), pending, participant, активные заказы курьера — скрыты из OpenAPI.\n\nЗаглушки (помечены «(заглушка)»): смены курьера, геопозиция (tracking), модули partners/admin/reports.",
+    "version": "0.4.0"
   },
   "paths": {
     "/v1/auth/register": {
@@ -444,7 +444,7 @@
           "couriers"
         ],
         "summary": "Отказаться от заказа (до забора)",
-        "description": "Курьер отказывается от назначенного заказа. **(заглушка)**",
+        "description": "Курьер отказывается от назначенного заказа с обязательным\nкомментарием: заказ возвращается в `created`, курьер сбрасывается\n(`ReleaseOrder`), публикуется `order.released` с previous_courier_id —\ndispatch переназначит. Отказ возможен только до «Забран» (после — 409).\n\n**Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,\n`404` — заказ не назначен курьеру, `409` — заказ уже «Забран»/в пути.",
         "operationId": "refuse_order_v1_couriers_orders__order_id__refuse_post",
         "security": [
           {
@@ -483,6 +483,18 @@
               }
             }
           },
+          "409": {
+            "description": "Отказ недоступен: заказ уже «Забран» и далее",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "order_not_refusable",
+                  "current_status": "picked_up",
+                  "reason": "Refuse is allowed only before pickup"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -502,7 +514,7 @@
           "couriers"
         ],
         "summary": "Обновить статус заказа курьером",
-        "description": "Курьер переводит заказ по статус-машине (PICKED_UP / IN_TRANSIT / DELIVERED). **(заглушка)**",
+        "description": "Курьер переводит СВОЙ заказ по статус-машине:\nPICKED_UP («Забран») → IN_TRANSIT («В пути») → DELIVERED («Доставлен»).\nПропуск перехода — 409; время фиксирует сервер; история — с инициатором\n«Курьер»; событие `order.status_changed` уходит в той же транзакции, что\nи изменение заказа.\n\n**Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,\n`404` — заказ не назначен курьеру, `409` — недопустимый переход.",
         "operationId": "update_order_status_v1_couriers_orders__order_id__status_post",
         "security": [
           {
@@ -537,6 +549,18 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CourierOrderResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Недопустимый переход (пропуск статуса / из конечного)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "invalid_transition",
+                  "current_status": "assigned",
+                  "reason": "Переход 'assigned' → 'delivered' не разрешён"
                 }
               }
             }
@@ -589,14 +613,66 @@
         }
       }
     },
+    "/v1/orders/quote": {
+      "post": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Расчёт стоимости и ETA (предпросмотр)",
+        "description": "Считает стоимость и оценку времени для формы нового заказа БЕЗ создания заказа: база + за каждый начавшийся км × коэффициент размера (S/M/L); расстояние — по прямой между точками забора и доставки. Точный ETA придёт событием `order.eta_changed` после создания, здесь — запасной расчёт. Только роль `client`.",
+        "operationId": "quote_order_v1_orders_quote_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/orders": {
       "post": {
         "tags": [
           "orders"
         ],
         "summary": "Создать заказ (клиент)",
-        "description": "Создаёт новый заказ от лица авторизованного клиента. **(заглушка)** — возвращает пример ответа, в БД ничего не пишет.",
+        "description": "Создаёт заказ от лица авторизованного клиента: заказ, запись в журнале\nстатусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией\n(откат не оставляет полузаписей). Стоимость считается на лету и не хранится.\n\nТолько роль `client` (партнёры создают заказы через свой модуль по api-key,\nадмин заказы не создаёт).",
         "operationId": "create_order_v1_orders_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -618,6 +694,26 @@
               }
             }
           },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не client",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Role 'admin' is not allowed for this action"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -634,9 +730,14 @@
         "tags": [
           "orders"
         ],
-        "summary": "Список заказов клиента",
-        "description": "Возвращает пагинированный список заказов текущего клиента. **(заглушка)**",
+        "summary": "Список заказов (клиент — свои, админ — все)",
+        "description": "Пагинированный список заказов. Клиент видит только СВОИ заказы, админ —\nвсе (проверка права «клиент видит только свои» — в service-слое).\n\nФильтры:\n- `scope=active` — в работе (created/assigned/picked_up/in_transit);\n- `scope=history` — завершённые (delivered/cancelled);\n- без scope — все; `status` уточняет конкретный статус внутри скоупа.\n\nКурьеру список закрыт (403): его заказы — GET /v1/couriers/orders.",
         "operationId": "list_orders_v1_orders_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "page",
@@ -666,6 +767,28 @@
               "default": 20,
               "title": "Page Size"
             }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(active|history)$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "active — в работе, history — завершённые",
+              "examples": [
+                "active"
+              ],
+              "title": "Scope"
+            },
+            "description": "active — в работе, history — завершённые"
           },
           {
             "name": "status",
@@ -717,7 +840,7 @@
           "orders"
         ],
         "summary": "Карточка заказа (участники: клиент, назначенный курьер, админ)",
-        "description": "Возвращает полную карточку заказа по id. Требуется Bearer JWT.\n\n**Правила доступа (участники заказа):**\n- `client` — заказ, который он создал (`orders.client_id` = его `users.id`);\n- `courier` — заказ, назначенный его профилю (`orders.courier_id` → `core.couriers.id`\n  по `users.id` из JWT), в любом статусе: курьеру нужна карточка и до забора,\n  и в пути, и после доставки;\n- `admin` — любой заказ (staff).\n\nПартнёры читают свои заказы через api-key (модуль partners), сюда не входят.\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, невалиден или истёк;\n- `403 Forbidden` — у курьера из токена нет профиля в `core.couriers` (неучтённый курьер);\n- `404 Not Found` — заказ не существует **или** не является вашим\n  (существование чужих заказов не раскрываем).",
+        "description": "Возвращает полную карточку заказа по id (со стоимостью, вычисляемой на лету).\nТребуется Bearer JWT.\n\n**Правила доступа (участники заказа):**\n- `client` — заказ, который он создал (`orders.client_id` = его `users.id`);\n- `courier` — заказ, назначенный его профилю (`orders.courier_id` → `core.couriers.id`\n  по `users.id` из JWT), в любом статусе: курьеру нужна карточка и до забора,\n  и в пути, и после доставки;\n- `admin` — любой заказ (staff).\n\nПартнёры читают свои заказы через api-key (модуль partners), сюда не входят.\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, невалиден или истёк;\n- `403 Forbidden` — у курьера из токена нет профиля в `core.couriers` (неучтённый курьер);\n- `404 Not Found` — заказ не существует **или** не является вашим\n  (существование чужих заказов не раскрываем).",
         "operationId": "get_order_v1_orders__order_id__get",
         "security": [
           {
@@ -787,6 +910,104 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Изменить заказ (до «Забран»)",
+        "description": "Изменение содержимого доставки: адреса, посылка, получатель, комментарий.\nДоступно, пока заказ в статусе `created`/`assigned` — после «Забран»\nпосылка уже у курьера и изменение отклоняется `409` (`order_not_editable`).\n\nПрава: клиент-владелец или админ. Событие не публикуется — контракта\n`order.updated` нет, а контракты меняются только через PR в `common`.",
+        "operationId": "update_order_v1_orders__order_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не допущена (курьер) или чужой профиль",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier role cannot edit orders"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не существует или не ваш (не раскрываем)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Заказ уже «Забран»/в пути/завершён — изменение недоступно",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "order_not_editable",
+                  "current_status": "picked_up",
+                  "reason": "Order can be edited only before pickup"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/orders/{order_id}/cancel": {
@@ -794,9 +1015,14 @@
         "tags": [
           "orders"
         ],
-        "summary": "Отменить заказ",
-        "description": "Отмена заказа клиентом/партнёром/админом по правилам статус-машины. **(заглушка)**",
+        "summary": "Отменить заказ (клиент/админ)",
+        "description": "Отмена с ОБЯЗАТЕЛЬНОЙ причиной. Клиент отменяет свой заказ до «Забран»\n(после — `409`); админ — на любом статусе, кроме «Доставлен». Курьер\nзаказы не отменяет (`403`).\n\nИстория и событие `order.status_changed` (new_status=`cancelled`,\ncomment=причина) пишутся одной транзакцией.",
         "operationId": "cancel_order_v1_orders__order_id__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "order_id",
@@ -829,6 +1055,48 @@
               }
             }
           },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не допущена (курьер / партнёр без JWT)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier role required to cancel orders"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не существует или не ваш",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Отмена недопустима по статус-машине (например, после «Забран»)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "invalid_transition",
+                  "current_status": "picked_up",
+                  "reason": "'client' не может отменить заказ в статусе 'picked_up'"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -848,7 +1116,7 @@
           "orders"
         ],
         "summary": "Отследить заказ",
-        "description": "Текущая геопозиция курьера и ETA для заказа в доставке. **(заглушка)**",
+        "description": "Текущая геопозиция курьера и ETA для заказа в доставке. **(заглушка)** — реальное положение и ETA отдаёт сервис tracking (WebSocket + Redis); эндпойнт останется как REST-фолбэк для карточки заказа.",
         "operationId": "track_order_v1_orders__order_id__track_get",
         "parameters": [
           {
@@ -1340,42 +1608,32 @@
         "properties": {
           "text": {
             "type": "string",
-            "title": "Text",
-            "examples": [
-              "Лиговский пр., д. 50"
-            ]
+            "maxLength": 200,
+            "title": "Text"
           },
           "lat": {
             "type": "number",
             "maximum": 90.0,
             "minimum": -90.0,
-            "title": "Lat",
-            "examples": [
-              59.92
-            ]
+            "title": "Lat"
           },
           "lon": {
             "type": "number",
             "maximum": 180.0,
             "minimum": -180.0,
-            "title": "Lon",
-            "examples": [
-              30.36
-            ]
+            "title": "Lon"
           },
           "extra": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Extra",
-            "examples": [
-              "подъезд 3, этаж 4"
-            ]
+            "title": "Extra"
           }
         },
         "type": "object",
@@ -1384,8 +1642,7 @@
           "lat",
           "lon"
         ],
-        "title": "Address",
-        "description": "Адрес с координатами (единый контракт pickup/dropoff)."
+        "title": "Address"
       },
       "CancelOrderRequest": {
         "properties": {
@@ -1404,7 +1661,7 @@
           "reason"
         ],
         "title": "CancelOrderRequest",
-        "description": "Отмена заказа."
+        "description": "Отмена заказа. Причина обязательна (план работ: «отмена с обязательной причиной»)."
       },
       "CourierOrderResponse": {
         "properties": {
@@ -1541,7 +1798,7 @@
           "recipient"
         ],
         "title": "CreateOrderRequest",
-        "description": "Создание заказа клиентом."
+        "description": "Создание заказа клиентом (адреса с точками с карты)."
       },
       "DashboardResponse": {
         "properties": {
@@ -1829,6 +2086,55 @@
         "title": "OrderListResponse",
         "description": "Пагинированный список заказов."
       },
+      "OrderQuoteResponse": {
+        "properties": {
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
+          "distance_km": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Distance Km",
+            "examples": [
+              3.2
+            ]
+          },
+          "eta_minutes": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Eta Minutes",
+            "examples": [
+              10
+            ]
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ],
+            "title": "Size",
+            "examples": [
+              "M"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "price_rub",
+          "distance_km",
+          "eta_minutes",
+          "size"
+        ],
+        "title": "OrderQuoteResponse",
+        "description": "Расчёт без создания заказа: цена, расстояние, запасной ETA."
+      },
       "OrderResponse": {
         "properties": {
           "id": {
@@ -1939,6 +2245,14 @@
               false
             ]
           },
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
           "expected_at": {
             "anyOf": [
               {
@@ -1970,11 +2284,12 @@
           "dropoff",
           "parcel",
           "recipient",
+          "price_rub",
           "created_at",
           "updated_at"
         ],
         "title": "OrderResponse",
-        "description": "Полная карточка заказа."
+        "description": "Полная карточка заказа. price_rub вычисляется на лету (не хранится)."
       },
       "OrderShortResponse": {
         "properties": {
@@ -2005,6 +2320,14 @@
               "Невский пр., д. 28"
             ]
           },
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -2017,6 +2340,7 @@
           "status",
           "recipient_name",
           "dropoff_text",
+          "price_rub",
           "created_at"
         ],
         "title": "OrderShortResponse",
@@ -2104,16 +2428,32 @@
         "properties": {
           "weight_kg": {
             "type": "number",
-            "exclusiveMinimum": 0.0,
+            "maximum": 30.0,
+            "minimum": 0.1,
             "title": "Weight Kg",
             "examples": [
               2.5
             ]
           },
+          "size": {
+            "type": "string",
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ],
+            "title": "Size",
+            "default": "M",
+            "examples": [
+              "M"
+            ]
+          },
           "length_cm": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 300.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -2127,7 +2467,9 @@
           "width_cm": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 300.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -2141,7 +2483,9 @@
           "height_cm": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 300.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -2166,7 +2510,7 @@
           "weight_kg"
         ],
         "title": "Parcel",
-        "description": "Параметры посылки."
+        "description": "Параметры посылки. Вес — как в мобильной форме: 0,1–30 кг (АК-8)."
       },
       "PartnerBatchCreateRequest": {
         "properties": {
@@ -2424,6 +2768,27 @@
         "title": "PendingCouriersListResponse",
         "description": "Список заявок курьеров на модерации."
       },
+      "QuoteRequest": {
+        "properties": {
+          "pickup": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parcel": {
+            "$ref": "#/components/schemas/Parcel"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pickup",
+          "dropoff",
+          "parcel"
+        ],
+        "title": "QuoteRequest",
+        "description": "Расчёт стоимости/ETA без создания заказа (предпросмотр в мобильной форме)."
+      },
       "Recipient": {
         "properties": {
           "name": {
@@ -2664,6 +3029,68 @@
         "title": "UpdateLocationRequest",
         "description": "Курьер передаёт свою геопозицию."
       },
+      "UpdateOrderRequest": {
+        "properties": {
+          "pickup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Address"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dropoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Address"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parcel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Parcel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recipient"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment",
+            "examples": [
+              "Позвонить за час"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "UpdateOrderRequest",
+        "description": "Изменение заказа (PATCH) до статуса «Забран».\n\nМенять можно только содержимое доставки: адреса, посылку, получателя,\nкомментарий. Идентификаторы, статус, источник (клиент/партнёр) — нет:\nсмена состава полей заказа идёт через создание/отмену, а не через PATCH."
+      },
       "UpdateOrderStatusRequest": {
         "properties": {
           "target_status": {
@@ -2703,13 +3130,6 @@
           "type": {
             "type": "string",
             "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
           }
         },
         "type": "object",

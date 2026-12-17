@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 
 
 class ConfigError(RuntimeError):
@@ -54,6 +55,47 @@ REVOCATION_REDIS_URL: str | None = os.environ.get("REVOCATION_REDIS_URL") or Non
 PASSWORD_MIN_LENGTH: int = int(os.environ.get("PASSWORD_MIN_LENGTH", 12))
 
 
+# --- RabbitMQ (OutboxRelay) ----------------------------------------------
+
+# Публикация событий из outbox в delivery.events (common.messaging). Не
+# обязателен: без него релей не запускается (события копятся в outbox_events
+# и уйдут при следующем старте с настроенным брокером) — сервис работает.
+RABBITMQ_URL: str | None = os.environ.get("RABBITMQ_URL") or None
+
+
+# --- Тарифы стоимости заказа (M3: база + за км × коэф. размера) -----------
+
+@dataclass(frozen=True)
+class PriceSettings:
+    """Тарифы стоимости заказа. Значения по умолчанию — стартовые, меняются
+    env-ом без правки кода; цена нигде не хранится и всегда пересчитывается
+    на лету из адресов и посылки (см. app/modules/orders/pricing.py)."""
+
+    base_rub: float
+    per_km_rub: float
+    size_coef_s: float
+    size_coef_m: float
+    size_coef_l: float
+
+
+def _price_settings() -> PriceSettings:
+    try:
+        return PriceSettings(
+            base_rub=float(os.environ.get("ORDER_PRICE_BASE_RUB", "199")),
+            per_km_rub=float(os.environ.get("ORDER_PRICE_PER_KM_RUB", "15")),
+            size_coef_s=float(os.environ.get("ORDER_SIZE_COEF_S", "1.0")),
+            size_coef_m=float(os.environ.get("ORDER_SIZE_COEF_M", "1.3")),
+            size_coef_l=float(os.environ.get("ORDER_SIZE_COEF_L", "1.6")),
+        )
+    except ValueError as e:
+        raise ConfigError(
+            f"ORDER_PRICE_* / ORDER_SIZE_COEF_* must be numbers ({e})"
+        ) from e
+
+
+PRICE_SETTINGS: PriceSettings = _price_settings()
+
+
 def validate_config() -> None:
     """Fail-fast проверка конфигурации при старте (вызывается из app.main)."""
     if ACCESS_TTL_MINUTES <= 0 or REFRESH_TTL_MINUTES <= 0:
@@ -62,3 +104,15 @@ def validate_config() -> None:
         raise ConfigError("REFRESH_TTL_MINUTES must be >= ACCESS_TTL_MINUTES")
     if PASSWORD_MIN_LENGTH < 8:
         raise ConfigError("PASSWORD_MIN_LENGTH must be >= 8 (OWASP minimum)")
+    _validate_price_settings()
+
+
+def _validate_price_settings() -> None:
+    """Тарифы должны быть неотрицательными, коэффициенты — положительными.
+    Цена с нулевой базой и нулевым тарифом за км допустима (промо-режим),
+    а нулевой/отрицательный коэффициент размера ломает формулу."""
+    p = PRICE_SETTINGS
+    if p.base_rub < 0 or p.per_km_rub < 0:
+        raise ConfigError("ORDER_PRICE_BASE_RUB and ORDER_PRICE_PER_KM_RUB must be >= 0")
+    if p.size_coef_s <= 0 or p.size_coef_m <= 0 or p.size_coef_l <= 0:
+        raise ConfigError("ORDER_SIZE_COEF_* must be positive")
