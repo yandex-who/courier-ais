@@ -26,3 +26,6 @@ export function fieldErrors(issues: ReadonlyArray<{ path: readonly PropertyKey[]
   }
   return out;
 }
+
+// Причина отказа/отмены: непустая, до 500 символов (RefuseOrderRequest, CancelOrderRequest)
+export const reasonSchema = z.string().trim().min(1, "Укажите причину").max(500, "Не длиннее 500 символов");

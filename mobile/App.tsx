@@ -10,6 +10,7 @@ import ClientOrdersScreen from "./src/client/OrdersScreen";
 import CourierOrdersScreen from "./src/courier/CourierOrdersScreen";
 import PendingScreen from "./src/shared/screens/PendingScreen";
 import { isCourierPending } from "./src/shared/domain";
+import CourierOrderScreen from "./src/courier/CourierOrderScreen";
 import AdminNoticeScreen from "./src/shared/screens/AdminNoticeScreen";
 import OrderScreen from "./src/shared/screens/OrderScreen";
 
@@ -19,6 +20,7 @@ export type RootStackParamList = {
   Pending: undefined;
   Orders: undefined;
   Order: { id: number };
+  CourierOrder: { id: number };
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -41,19 +43,20 @@ function Routes() {
     <View style={{ flex: 1 }}>
       <View style={{ flex: 1 }}>
         <Stack.Navigator>
-        {status === "signedIn" && pending ? (
-          <Stack.Screen name="Pending" component={PendingScreen} options={{ title: "Заявка" }} />
-        ) : status === "signedIn" ? (
-          <>
-            <Stack.Screen name="Orders" component={Orders} options={{ title: "Заказы" }} />
-            <Stack.Screen name="Order" component={OrderScreen} options={{ title: "Заказ" }} />
-          </>
-        ) : (
-          <>
-            <Stack.Screen name="Login" component={LoginScreen} options={{ title: "Вход" }} />
-            <Stack.Screen name="Register" component={RegisterScreen} options={{ title: "Регистрация" }} />
-          </>
-        )}
+          {status === "signedIn" && pending ? (
+            <Stack.Screen name="Pending" component={PendingScreen} options={{ title: "Заявка" }} />
+          ) : status === "signedIn" ? (
+            <>
+              <Stack.Screen name="Orders" component={Orders} options={{ title: "Заказы" }} />
+              <Stack.Screen name="Order" component={OrderScreen} options={{ title: "Заказ" }} />
+              <Stack.Screen name="CourierOrder" component={CourierOrderScreen} options={{ title: "Заказ" }} />
+            </>
+          ) : (
+            <>
+              <Stack.Screen name="Login" component={LoginScreen} options={{ title: "Вход" }} />
+              <Stack.Screen name="Register" component={RegisterScreen} options={{ title: "Регистрация" }} />
+            </>
+          )}
         </Stack.Navigator>
       </View>
       <DevRoleBar />
