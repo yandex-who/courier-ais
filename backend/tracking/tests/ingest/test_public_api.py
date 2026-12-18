@@ -48,9 +48,18 @@ def client():
     async def fake_session():
         yield None
 
+    # Приложение подключено к lifespan (фоновые слушатели Redis/RabbitMQ и
+    # retention). В юнит-тестах внешние сервисы недоступны — подменяем запуск
+    # фоновых задач, чтобы TestClient не пытался открыть реальные соединения.
     app.dependency_overrides[get_session] = fake_session
-    with TestClient(app) as test_client:
-        yield test_client
+    with (
+        patch("app.main.connect", AsyncMock(return_value=AsyncMock())),
+        patch("app.main.run_redis_listener", AsyncMock()),
+        patch("app.main.run_status_listener", AsyncMock()),
+        patch("app.main.run_daily", AsyncMock()),
+    ):
+        with TestClient(app) as test_client:
+            yield test_client
     app.dependency_overrides.clear()
 
 
