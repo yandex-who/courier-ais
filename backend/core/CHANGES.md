@@ -210,7 +210,7 @@ status_history, ни outbox_events (тест `test_missing_courier_404_not_500` 
 |---|---|
 | `common/outbox.py` | `run_forever` без try/except — исключения пробрасываются |
 | `core/app/main.py` | комментарий reconnect-цикла актуализирован |
-| `common/tests/test_outbox.py` | +2 юнит-теста (ошибка выходит; пустой проход — цикл живёт) |
+| `common/tests/test_outbox.py` | +2 юнит-теста (ошибка выходит; пустой проход — цикл живёт); СИНХРОННЫЕ через `asyncio.run` — см. последний раздел |
 | `core/tests/orders/test_outbox_relay.py` | +2 теста на живой БД (ConnectionError наружу; строки не помечены) |
 
 ## 6. docs/openapi/core.json (мобильный клиент не находил спецификацию)
@@ -290,3 +290,23 @@ git add uv.lock
 ```
 tar -xf core-notify-integration.zip -C <корень репозитория>
 ```
+
+---
+
+# CHANGES — common-тесты под CI без pytest-asyncio (файловый фикс)
+
+CI запускает тесты common в минимальном окружении — pytest БЕЗ async-плагина
+(по логу рядом с pytest ставится всего 5 пакетов). Два моих новых теста
+`run_forever` были `async def` с меткой `pytest.mark.asyncio` → падали
+«async def functions are not natively supported» + PytestUnknownMarkWarning
+(2 failed, 69 passed).
+
+Оба теста переписаны синхронными: сценарий гоняется через `asyncio.run()`,
+плагин не нужен вообще. Проверки не изменились: ConnectionError выходит
+наружу к reconnect-циклу; пустой проход держит цикл живым. Остальные тесты
+common асинхронных не имеют — джоба целиком зелёная в любом окружении:
+71 passed и без плагина, и с pytest-asyncio.
+
+| Файл | Что изменилось |
+|---|---|
+| `common/tests/test_outbox.py` | `TestRunForeverPropagation` → синхронные тесты через `asyncio.run()`, метки `pytest.mark.asyncio` убраны |
