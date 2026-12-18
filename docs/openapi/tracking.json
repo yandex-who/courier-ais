@@ -11,7 +11,7 @@
           "tracking"
         ],
         "summary": "Передать одну точку геопозиции",
-        "description": "Курьер передаёт свою точку. courier_id берётся из JWT; передавать его в теле нельзя. Дубликат по (courier_id, recorded_at) игнорируется.",
+        "description": "Курьер передаёт свою точку. courier_id берётся из JWT (claim courier_id); передавать его в теле нельзя. Дубликат по (courier_id, recorded_at) игнорируется.",
         "operationId": "ingest_my_point_v1_tracking_points_post",
         "requestBody": {
           "content": {
@@ -58,7 +58,7 @@
           "tracking"
         ],
         "summary": "Передать пакет точек геопозиции (до 1000)",
-        "description": "Пакет от курьера. courier_id берётся из JWT и применяется ко всем точкам; передавать его в теле нельзя. Дубликаты по (courier_id, recorded_at) не вставляются.",
+        "description": "Пакет от курьера. courier_id берётся из JWT (claim courier_id) и применяется ко всем точкам; передавать его в теле нельзя. Дубликаты по (courier_id, recorded_at) не вставляются.",
         "operationId": "ingest_my_points_batch_v1_tracking_points_batch_post",
         "requestBody": {
           "content": {
