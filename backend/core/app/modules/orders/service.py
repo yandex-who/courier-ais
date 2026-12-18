@@ -30,9 +30,11 @@ status_history и событием в outbox (common.outbox.write_event): все
 
 Initiator в журнале/событиях:
 - клиент/курьер/админ — люди: initiator_id = их users.id из JWT;
-- system — служебные переходы (ReleaseOrder при отказе курьера, assign от
-  dispatch): initiator_id не заполняется, кто именно отказался — видно из
-  previous_courier_id события order.released.
+- system — служебные переходы (assign от dispatch): initiator_id не
+  заполняется;
+- отказ курьера (release_order) — initiator=courier, initiator_id = users.id
+  отказавшегося курьера; notify по initiator != courier отличает отказ от
+  снятия админом/системой и не шлёт курьеру уведомление о снятии с него самого.
 """
 from __future__ import annotations
 
@@ -320,6 +322,11 @@ class OrderService:
                 reason=str(e),
             ) from e
 
+        # courier_user_id — users.id назначенного курьера для notify: при
+        # отмене из assigned/picked_up/in_transit курьер должен получить
+        # уведомление cancelled (planner выбирает его по снимку заказа).
+        courier_user_id = await self._courier_user_id(order.courier_id)
+
         self.orders.add_history(
             StatusHistory(
                 order_id=order.id,
@@ -335,7 +342,7 @@ class OrderService:
             OutboxEvent,
             EventEnvelope.wrap(
                 OrderStatusChanged(
-                    order=build_order_snapshot(order),
+                    order=build_order_snapshot(order, courier_user_id),
                     old_status=old_status,
                     new_status=order.status,
                     initiator=initiator,
@@ -459,13 +466,21 @@ class OrderService:
         await self.session.commit()
         return order
 
-    async def release_order(self, order_id: int, courier_id: int, reason: str) -> Order:
+    async def release_order(
+        self,
+        order_id: int,
+        courier_id: int,
+        reason: str,
+        initiator_id: int | None = None,
+    ) -> Order:
         """Снятие курьера с заказа (отказ курьера): assigned → created.
 
         Отказ возможен только до «Забран» (посылка ещё у отправителя).
-        Статус-машина разрешает снятие только system/admin — отказ курьера
-        проводим как действие системы ReleaseOrder (правило из ЛР1), кто
-        отказался — видно в previous_courier_id события order.released.
+        Инициатор перехода — сам курьер (Initiator.COURIER): статус-машина
+        разрешает ему assigned → created, а notify по initiator == "courier"
+        не шлёт отказавшемуся курьеру уведомление «заказ снят с вас»
+        (клиенту order_removed при этом уходит). initiator_id — users.id
+        отказавшегося курьера для журнала status_history.
         """
         order = await self.orders.get_by_id_for_update(order_id)
         if order is None or order.courier_id != courier_id:
@@ -484,7 +499,7 @@ class OrderService:
         # users.id снимаемого курьера для order.released (notify):
         # previous_courier_id — couriers.id, previous_courier_user_id — users.id.
         previous_courier_user_id = await self._courier_user_id(previous_courier_id)
-        order.status = transition(old_status, OrderStatus.CREATED, Initiator.SYSTEM)
+        order.status = transition(old_status, OrderStatus.CREATED, Initiator.COURIER)
         order.courier_id = None  # заказ возвращается в очередь назначений
 
         self.orders.add_history(
@@ -492,8 +507,8 @@ class OrderService:
                 order_id=order.id,
                 from_status=old_status,
                 to_status=order.status,
-                initiator=Initiator.SYSTEM,
-                initiator_id=None,
+                initiator=Initiator.COURIER,
+                initiator_id=initiator_id,
                 reason=reason,
             )
         )
@@ -505,7 +520,7 @@ class OrderService:
                     order=build_order_snapshot(order),  # курьера уже нет → courier_user_id=None
                     previous_courier_id=previous_courier_id,
                     previous_courier_user_id=previous_courier_user_id,
-                    initiator=Initiator.SYSTEM,
+                    initiator=Initiator.COURIER,
                     reason=reason,
                 ),
                 "core",

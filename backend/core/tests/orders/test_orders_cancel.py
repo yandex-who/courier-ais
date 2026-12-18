@@ -73,6 +73,8 @@ class TestCancelOrder:
         assert payload.initiator == Initiator.CLIENT
         assert payload.comment == "Передумал"
         assert payload.order.status == OrderStatus.CANCELLED
+        # курьера не было — users.id курьера в снимке None
+        assert payload.order.courier_user_id is None
 
     def test_client_cancel_after_pickup_409(self, client, seeded):
         r = _cancel(client, seeded["maria"]["access_token"], seeded["picked"])
@@ -163,7 +165,7 @@ class TestCancelUsesRowLock:
         r = _cancel(client, seeded["maria"]["access_token"], oid)
         assert r.status_code == 200
 
-        orders, history, _ = db_snapshot()
+        orders, history, outbox = db_snapshot()
         order = next(o for o in orders if o.id == oid)
         assert order.status == OrderStatus.CANCELLED
         # courier_id остаётся (кто вёз на момент отмены — видно в истории
@@ -174,3 +176,18 @@ class TestCancelUsesRowLock:
             (OrderStatus.CREATED, OrderStatus.ASSIGNED),
             (OrderStatus.ASSIGNED, OrderStatus.CANCELLED),
         ]
+
+        # notify: снимок в order.status_changed несёт courier_user_id
+        # назначенного курьера, чтобы он получил уведомление cancelled.
+        cancelled = [
+            row for row in outbox
+            if row.event_type == "order.status_changed"
+            and EventEnvelope.model_validate(row.payload).parse().order.order_id == oid
+        ]
+        assert len(cancelled) == 1
+        payload = EventEnvelope.model_validate(cancelled[0].payload).parse()
+        assert isinstance(payload, OrderStatusChanged)
+        assert payload.old_status == OrderStatus.ASSIGNED
+        assert payload.new_status == OrderStatus.CANCELLED
+        assert payload.order.courier_id == profile
+        assert payload.order.courier_user_id == courier_uid

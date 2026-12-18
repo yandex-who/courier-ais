@@ -124,7 +124,8 @@ class TestCourierRefuse:
 
         h = next(x for x in history if x.order_id == oid)
         assert h.to_status == OrderStatus.CREATED
-        assert h.initiator == Initiator.SYSTEM  # ReleaseOrder — действие системы
+        assert h.initiator == Initiator.COURIER  # отказ курьера — инициатор курьер
+        assert h.initiator_id == seeded["ivan_uid"]
         assert h.reason == "Сломалась машина"
 
         released = [row for row in outbox if row.event_type == "order.released"]
@@ -135,7 +136,9 @@ class TestCourierRefuse:
         # previous_courier_user_id — users.id снимаемого курьера (notify),
         # не путать с previous_courier_id (couriers.id)
         assert payload.previous_courier_user_id == seeded["ivan_uid"]
-        assert payload.initiator == Initiator.SYSTEM
+        # initiator=courier — notify не шлёт уведомление о снятии самому
+        # отказавшемуся курьеру (см. planner: initiator != "courier")
+        assert payload.initiator == Initiator.COURIER
         assert payload.reason == "Сломалась машина"
         assert payload.order.status == OrderStatus.CREATED
         assert payload.order.courier_id is None      # курьера уже нет

@@ -388,7 +388,7 @@ async def refuse_order(
     db: AsyncSession = Depends(get_db_session),
 ) -> CourierOrderResponse:
     """Отказ курьера — через orders-сервис (модуль orders меняет заказ)."""
-    _, courier_id = courier
+    user_id, courier_id = courier
     if courier_id is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -396,7 +396,9 @@ async def refuse_order(
         )
     service = OrderService(db)
     try:
-        order = await service.release_order(order_id, courier_id, req.reason)
+        order = await service.release_order(
+            order_id, courier_id, req.reason, initiator_id=user_id
+        )
     except OrderNotFoundError:
         raise _order_404()
     except StatusConflictError as e:
