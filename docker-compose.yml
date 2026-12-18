@@ -140,6 +140,9 @@ services:
       SMTP_HOST: mailhog
       SMTP_PORT: "1025"
       PUSH_PROVIDER: mock
+      WEBHOOK_RETRY_DELAYS_SECONDS: ${WEBHOOK_RETRY_DELAYS_SECONDS:-60,300,1800}
+      WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-5}
+      WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
     depends_on:
       postgres:
         condition: service_healthy
