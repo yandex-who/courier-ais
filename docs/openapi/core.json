@@ -659,7 +659,7 @@
           "orders"
         ],
         "summary": "Расчёт стоимости и ETA (предпросмотр)",
-        "description": "Считает стоимость и оценку времени для формы нового заказа БЕЗ создания заказа: база + за каждый начавшийся км × коэффициент размера (S/M/L); расстояние — по прямой между точками забора и доставки. Точный ETA придёт событием `order.eta_changed` после создания, здесь — запасной расчёт. Только роль `client`.",
+        "description": "Считает стоимость и оценку времени для формы нового заказа БЕЗ создания заказа: база + за каждый начавшийся км × коэффициент размера (S/M/L); расстояние — по прямой между точками забора и доставки. Адрес можно передать только текстом (`text`) — координаты получит геокодер dispatch (`POST /internal/routing/geocode`); если `lat`/`lon` уже переданы, используются они. Точный ETA придёт событием `order.eta_changed` после создания, здесь — запасной расчёт. Только роль `client`.",
         "operationId": "quote_order_v1_orders_quote_post",
         "requestBody": {
           "content": {
@@ -683,11 +683,21 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Адрес не удалось геокодировать (проверьте адрес)",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "detail": "Could not geocode address: Неизвестный адрес"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Сервис геокодирования (dispatch) недоступен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Geocoder service is unavailable"
                 }
               }
             }
@@ -706,7 +716,7 @@
           "orders"
         ],
         "summary": "Создать заказ (клиент)",
-        "description": "Создаёт заказ от лица авторизованного клиента: заказ, запись в журнале\nстатусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией\n(откат не оставляет полузаписей). Стоимость считается на лету и не хранится.\n\nТолько роль `client` (партнёры создают заказы через свой модуль по api-key,\nадмин заказы не создаёт).",
+        "description": "Создаёт заказ от лица авторизованного клиента: заказ, запись в журнале\nстатусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией\n(откат не оставляет полузаписей). Стоимость считается на лету и не хранится.\n\nАдреса (`pickup`/`dropoff`) принимаются текстом: если `lat`/`lon` не\nпереданы, core до записи заказа получает координаты у геокодера dispatch\n(`POST /internal/routing/geocode`, кэш и проверка зоны — в dispatch).\nПереданные координаты (карта/старый клиент) используются как есть.\nОшибка геокодера → `422`, недоступность dispatch → `503`, запись не создаётся.\n\nТолько роль `client` (партнёры создают заказы через свой модуль по api-key,\nадмин заказы не создаёт).",
         "operationId": "create_order_v1_orders_post",
         "security": [
           {
@@ -755,11 +765,21 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Адрес не удалось геокодировать (проверьте адрес)",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "detail": "Could not geocode address: Неизвестный адрес"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Сервис геокодирования (dispatch) недоступен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Geocoder service is unavailable"
                 }
               }
             }
@@ -956,7 +976,7 @@
           "orders"
         ],
         "summary": "Изменить заказ (до «Забран»)",
-        "description": "Изменение содержимого доставки: адреса, посылка, получатель, комментарий.\nДоступно, пока заказ в статусе `created`/`assigned` — после «Забран»\nпосылка уже у курьера и изменение отклоняется `409` (`order_not_editable`).\n\nПрава: клиент-владелец или админ. Событие не публикуется — контракта\n`order.updated` нет, а контракты меняются только через PR в `common`.",
+        "description": "Изменение содержимого доставки: адреса, посылка, получатель, комментарий.\nДоступно, пока заказ в статусе `created`/`assigned` — после «Забран»\nпосылка уже у курьера и изменение отклоняется `409` (`order_not_editable`).\n\nПрава: клиент-владелец или админ. Событие не публикуется — контракта\n`order.updated` нет, а контракты меняются только через PR в `common`.\nАдреса в `pickup`/`dropoff` можно передать только текстом — координаты\nрезолвит геокодер dispatch (как при создании); ошибка геокодера → `422`,\nнедоступность → `503`, заказ не меняется.",
         "operationId": "update_order_v1_orders__order_id__patch",
         "security": [
           {
@@ -1038,11 +1058,21 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Адрес не удалось геокодировать (проверьте адрес)",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                "example": {
+                  "detail": "Could not geocode address: Неизвестный адрес"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Сервис геокодирования (dispatch) недоступен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Geocoder service is unavailable"
                 }
               }
             }
@@ -1684,6 +1714,72 @@
         ],
         "title": "Address"
       },
+      "AddressInput": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text",
+            "examples": [
+              "Лиговский пр., д. 50"
+            ]
+          },
+          "lat": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 90.0,
+                "minimum": -90.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lat",
+            "examples": [
+              59.92
+            ]
+          },
+          "lon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 180.0,
+                "minimum": -180.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lon",
+            "examples": [
+              30.36
+            ]
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra",
+            "examples": [
+              "офис 12"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "AddressInput",
+        "description": "Адрес в запросе (форма заказа/расчёта/правки).\n\n`text` обязателен; `lat`/`lon` можно не передавать — тогда core\nгеокодирует адрес через dispatch (POST /internal/routing/geocode) до\nзаписи заказа. Если координаты пришли (карта, старый клиент, тесты) —\nиспользуются как есть, геокодер не вызывается. Передавать только одну\nкоординату из пары нельзя (422)."
+      },
       "CancelOrderRequest": {
         "properties": {
           "reason": {
@@ -1803,10 +1899,10 @@
       "CreateOrderRequest": {
         "properties": {
           "pickup": {
-            "$ref": "#/components/schemas/Address"
+            "$ref": "#/components/schemas/AddressInput"
           },
           "dropoff": {
-            "$ref": "#/components/schemas/Address"
+            "$ref": "#/components/schemas/AddressInput"
           },
           "parcel": {
             "$ref": "#/components/schemas/Parcel"
@@ -1838,7 +1934,7 @@
           "recipient"
         ],
         "title": "CreateOrderRequest",
-        "description": "Создание заказа клиентом (адреса с точками с карты)."
+        "description": "Создание заказа клиентом (адреса текстом; координаты — с карты или по геокодеру)."
       },
       "DashboardResponse": {
         "properties": {
@@ -2811,10 +2907,10 @@
       "QuoteRequest": {
         "properties": {
           "pickup": {
-            "$ref": "#/components/schemas/Address"
+            "$ref": "#/components/schemas/AddressInput"
           },
           "dropoff": {
-            "$ref": "#/components/schemas/Address"
+            "$ref": "#/components/schemas/AddressInput"
           },
           "parcel": {
             "$ref": "#/components/schemas/Parcel"
@@ -3074,7 +3170,7 @@
           "pickup": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Address"
+                "$ref": "#/components/schemas/AddressInput"
               },
               {
                 "type": "null"
@@ -3084,7 +3180,7 @@
           "dropoff": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Address"
+                "$ref": "#/components/schemas/AddressInput"
               },
               {
                 "type": "null"
@@ -3129,7 +3225,7 @@
         },
         "type": "object",
         "title": "UpdateOrderRequest",
-        "description": "Изменение заказа (PATCH) до статуса «Забран».\n\nМенять можно только содержимое доставки: адреса, посылку, получателя,\nкомментарий. Идентификаторы, статус, источник (клиент/партнёр) — нет:\nсмена состава полей заказа идёт через создание/отмену, а не через PATCH."
+        "description": "Изменение заказа (PATCH) до статуса «Забран».\n\nМенять можно только содержимое доставки: адреса, посылку, получателя,\nкомментарий. Идентификаторы, статус, источник (клиент/партнёр) — нет:\nсмена состава полей заказа идёт через создание/отмену, а не через PATCH.\nАдрес без координат геокодируется так же, как при создании."
       },
       "UpdateOrderStatusRequest": {
         "properties": {

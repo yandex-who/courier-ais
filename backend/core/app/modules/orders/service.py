@@ -39,11 +39,19 @@ Initiator в журнале/событиях:
 from __future__ import annotations
 
 from common.enums import Initiator, OrderStatus, Role, ShiftStatus
-from common.event_models import OrderAssigned, OrderCreated, OrderReleased, OrderStatusChanged, EventEnvelope
+from common.event_models import (
+    Address,
+    EventEnvelope,
+    OrderAssigned,
+    OrderCreated,
+    OrderReleased,
+    OrderStatusChanged,
+)
 from common.outbox import write_event
 
 from app.db.models import Order, OutboxEvent, StatusHistory
 from app.modules.couriers.repository import CourierRepository
+from app.modules.orders.geocoder import DispatchGeocoder, get_geocoder
 from app.modules.orders.pricing import calculate_price
 from app.modules.orders.repository import (
     ACTIVE_CLIENT_STATUSES,
@@ -53,6 +61,7 @@ from app.modules.orders.repository import (
 )
 from app.modules.orders.snapshot import build_order_snapshot
 from app.modules.orders.schemas import (
+    AddressInput,
     CreateOrderRequest,
     ParticipantResponse,
     QuoteRequest,
@@ -98,10 +107,39 @@ class OrderService:
     """Жизненный цикл заказа: создание, списки, изменение, отмена,
     назначение/снятие, статусы курьером, проверка участника."""
 
-    def __init__(self, session) -> None:
+    def __init__(self, session, geocoder: DispatchGeocoder | None = None) -> None:
         self.session = session
         self.orders = OrderRepository(session)
         self.couriers = CourierRepository(session)
+        # Геокодер внедряется FastAPI-зависимостью (get_geocoder) в api-слое;
+        # при прямом создании сервиса берём общий клиент процесса.
+        self._geocoder = geocoder
+
+    def _get_geocoder(self) -> DispatchGeocoder:
+        return self._geocoder if self._geocoder is not None else get_geocoder()
+
+    async def _resolve_address(self, addr: AddressInput) -> Address:
+        """AddressInput → Address (common) с гарантированными координатами.
+
+        Координаты пришли (карта/старый клиент) — не трогаем; иначе запрос
+        в геокодер dispatch. Вызывать ДО транзакции/блокировки строки:
+        сетевой вызов не должен держать блокировки БД, а ошибка геокодера
+        не оставляет частичных записей.
+        """
+        if addr.lat is not None and addr.lon is not None:
+            return Address(
+                text=addr.text, lat=addr.lat, lon=addr.lon, extra=addr.extra
+            )
+        lat, lon = await self._get_geocoder().geocode(addr.text)
+        return Address(text=addr.text, lat=lat, lon=lon, extra=addr.extra)
+
+    async def _resolve_order_addresses(
+        self, pickup: AddressInput, dropoff: AddressInput
+    ) -> tuple[Address, Address]:
+        return (
+            await self._resolve_address(pickup),
+            await self._resolve_address(dropoff),
+        )
 
     async def _flush_and_refresh(self, order: Order) -> None:
         """Прогнать изменения UPDATE-ом и перечитать серверные значения
@@ -200,22 +238,36 @@ class OrderService:
     # Создание и расчёт
     # ------------------------------------------------------------------
 
-    def quote(self, req: QuoteRequest):
-        """Предпросмотр стоимости/ETA без записи в БД (мобильная форма)."""
-        return calculate_price(req.pickup, req.dropoff, req.parcel.size)
+    async def quote(self, req: QuoteRequest):
+        """Предпросмотр стоимости/ETA без записи в БД (мобильная форма).
+
+        Адреса без координат геокодируются так же, как при создании заказа;
+        при ошибке геокодера исключение уходит в api-слой (422/503).
+        """
+        pickup, dropoff = await self._resolve_order_addresses(
+            req.pickup, req.dropoff
+        )
+        return calculate_price(pickup, dropoff, req.parcel.size)
 
     async def create_order(self, req: CreateOrderRequest, user_id: int) -> Order:
         """Создание заказа клиентом: заказ + журнал + order.created — ОДНОЙ транзакцией.
+
+        Адреса резолвятся в (text, lat, lon) ДО создания строки заказа: если
+        координаты не переданы, core спрашивает геокодер dispatch (M8);
+        ошибка геокодера не оставляет ни заказа, ни истории, ни события.
 
         После flush/refresh у заказа есть id и created_at, поэтому снимок
         (OrderSnapshot) собирается уже с реальными значениями. Откат любой
         части — не остаётся ни строки заказа, ни истории, ни события.
         """
+        pickup, dropoff = await self._resolve_order_addresses(
+            req.pickup, req.dropoff
+        )
         order = Order(
             client_id=user_id,
             status=OrderStatus.CREATED,
-            pickup=req.pickup.model_dump(),
-            dropoff=req.dropoff.model_dump(),
+            pickup=pickup.model_dump(),
+            dropoff=dropoff.model_dump(),
             parcel=req.parcel.model_dump(),
             recipient=req.recipient.model_dump(),
             comment=req.comment,
@@ -259,8 +311,20 @@ class OrderService:
         блокировку) — PATCH и отмена видят уже актуальный статус, а не
         прочитанный до чужого коммита. Событие не публикуем: контракта
         order.updated нет, придумывать изменения контракта без PR в common
-        нельзя.
+        нельзя. Адреса без координат геокодируются ДО блокировки строки
+        (сеть не держит FOR UPDATE; статус всё равно перепроверяется под
+        блокировкой).
         """
+        pickup = (
+            await self._resolve_address(req.pickup)
+            if req.pickup is not None
+            else None
+        )
+        dropoff = (
+            await self._resolve_address(req.dropoff)
+            if req.dropoff is not None
+            else None
+        )
         order = await self.orders.get_by_id_for_update(order_id)
         if order is None:
             raise OrderNotFoundError
@@ -273,10 +337,10 @@ class OrderService:
                 reason="Order can be edited only before pickup",
             )
 
-        if req.pickup is not None:
-            order.pickup = req.pickup.model_dump()
-        if req.dropoff is not None:
-            order.dropoff = req.dropoff.model_dump()
+        if pickup is not None:
+            order.pickup = pickup.model_dump()
+        if dropoff is not None:
+            order.dropoff = dropoff.model_dump()
         if req.parcel is not None:
             order.parcel = req.parcel.model_dump()
         if req.recipient is not None:
