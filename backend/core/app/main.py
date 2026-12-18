@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import RABBITMQ_URL, validate_config
+from app.modules.orders.geocoder import close_geocoder
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.internal_api import router as identity_internal_router
 from app.modules.couriers.api import router as couriers_router
@@ -90,13 +91,16 @@ async def lifespan(app: FastAPI):
             "events stay in core.outbox_events until the next start with a broker"
         )
     yield
-    if relay_task is not None:
-        relay_task.cancel()
-        try:
-            await relay_task
-        except asyncio.CancelledError:
-            pass
-        log.info("OutboxRelay stopped")
+    try:
+        if relay_task is not None:
+            relay_task.cancel()
+            try:
+                await relay_task
+            except asyncio.CancelledError:
+                pass
+            log.info("OutboxRelay stopped")
+    finally:
+        await close_geocoder()
 
 
 app = FastAPI(

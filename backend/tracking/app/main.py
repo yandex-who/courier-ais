@@ -36,7 +36,7 @@ async def lifespan(app):
         await connection.close()
 
 
-app = FastAPI(title="Курьерская АИС: Трекинг")
+app = FastAPI(title="Курьерская АИС: Трекинг", lifespan=lifespan)
 
 app.include_router(ingest_router)
 app.include_router(public_ingest_router)

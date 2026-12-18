@@ -16,6 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.enums import OrderStatus
 from common.event_models import Address
 from app.dependencies import get_db_session, get_token_data
+from app.modules.orders.geocoder import (
+    DispatchGeocoder,
+    GeocodeNotFoundError,
+    GeocoderUnavailableError,
+    get_geocoder,
+)
 from app.modules.orders.pricing import calculate_price
 from app.modules.orders.schemas import (
     CancelOrderRequest,
@@ -106,6 +112,24 @@ def _not_found() -> HTTPException:
     )
 
 
+def _geocode_error(exc: GeocodeNotFoundError | GeocoderUnavailableError) -> HTTPException:
+    """Ошибки резолва адреса через геокодер dispatch в HTTP-коды core.
+
+    422 — адрес не геокодирован (found=false: не найден/вне зоны/геокодер
+    деградировал и вернул 200 без координат); 503 — dispatch недоступен
+    (сеть/таймаут/5xx) — запрос можно повторить позже.
+    """
+    if isinstance(exc, GeocodeNotFoundError):
+        return HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Could not geocode address: {exc}",
+        )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Geocoder service is unavailable",
+    )
+
+
 # ВАЖНО: /quote регистрируется до /{order_id}, иначе FastAPI сматчит
 # POST /v1/orders/quote как order_id="quote" и отдаст 422.
 
@@ -117,18 +141,39 @@ def _not_found() -> HTTPException:
     description="Считает стоимость и оценку времени для формы нового заказа "
                 "БЕЗ создания заказа: база + за каждый начавшийся км × "
                 "коэффициент размера (S/M/L); расстояние — по прямой между "
-                "точками забора и доставки. Точный ETA придёт событием "
+                "точками забора и доставки. Адрес можно передать только "
+                "текстом (`text`) — координаты получит геокодер dispatch "
+                "(`POST /internal/routing/geocode`); если `lat`/`lon` уже "
+                "переданы, используются они. Точный ETA придёт событием "
                 "`order.eta_changed` после создания, здесь — запасной расчёт. "
                 "Только роль `client`.",
+    responses={
+        422: {
+            "description": "Адрес не удалось геокодировать (проверьте адрес)",
+            "content": {"application/json": {
+                "example": {"detail": "Could not geocode address: Неизвестный адрес"}}},
+        },
+        503: {
+            "description": "Сервис геокодирования (dispatch) недоступен",
+            "content": {"application/json": {
+                "example": {"detail": "Geocoder service is unavailable"}}},
+        },
+    },
 )
 async def quote_order(
     req: QuoteRequest,
     user: tuple[int, str] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    geocoder: DispatchGeocoder = Depends(get_geocoder),
 ) -> OrderQuoteResponse:
-    """Расчёт без записи в БД — мутаций нет, сессия не нужна."""
+    """Расчёт без записи в БД; адреса без координат резолвит геокодер."""
     user_id, role = user
     _require_role(role, ("client",))
-    calc = calculate_price(req.pickup, req.dropoff, req.parcel.size)
+    service = OrderService(db, geocoder)
+    try:
+        calc = await service.quote(req)
+    except (GeocodeNotFoundError, GeocoderUnavailableError) as e:
+        raise _geocode_error(e) from e
     return OrderQuoteResponse(
         price_rub=calc.price_rub,
         distance_km=calc.distance_km,
@@ -147,6 +192,12 @@ async def quote_order(
 статусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией
 (откат не оставляет полузаписей). Стоимость считается на лету и не хранится.
 
+Адреса (`pickup`/`dropoff`) принимаются текстом: если `lat`/`lon` не
+переданы, core до записи заказа получает координаты у геокодера dispatch
+(`POST /internal/routing/geocode`, кэш и проверка зоны — в dispatch).
+Переданные координаты (карта/старый клиент) используются как есть.
+Ошибка геокодера → `422`, недоступность dispatch → `503`, запись не создаётся.
+
 Только роль `client` (партнёры создают заказы через свой модуль по api-key,
 админ заказы не создаёт).
 """,
@@ -161,17 +212,31 @@ async def quote_order(
             "content": {"application/json": {
                 "example": {"detail": "Role 'admin' is not allowed for this action"}}},
         },
+        422: {
+            "description": "Адрес не удалось геокодировать (проверьте адрес)",
+            "content": {"application/json": {
+                "example": {"detail": "Could not geocode address: Неизвестный адрес"}}},
+        },
+        503: {
+            "description": "Сервис геокодирования (dispatch) недоступен",
+            "content": {"application/json": {
+                "example": {"detail": "Geocoder service is unavailable"}}},
+        },
     },
 )
 async def create_order(
     req: CreateOrderRequest,
     user: tuple[int, str] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
+    geocoder: DispatchGeocoder = Depends(get_geocoder),
 ) -> OrderResponse:
     user_id, role = user
     _require_role(role, ("client",))
-    service = OrderService(db)
-    order = await service.create_order(req, user_id)
+    service = OrderService(db, geocoder)
+    try:
+        order = await service.create_order(req, user_id)
+    except (GeocodeNotFoundError, GeocoderUnavailableError) as e:
+        raise _geocode_error(e) from e
     return _card(order)
 
 
@@ -296,6 +361,9 @@ async def get_order(
 
 Права: клиент-владелец или админ. Событие не публикуется — контракта
 `order.updated` нет, а контракты меняются только через PR в `common`.
+Адреса в `pickup`/`dropoff` можно передать только текстом — координаты
+резолвит геокодер dispatch (как при создании); ошибка геокодера → `422`,
+недоступность → `503`, заказ не меняется.
 """,
     responses={
         401: {
@@ -322,6 +390,16 @@ async def get_order(
                     "reason": "Order can be edited only before pickup",
                 }}},
         },
+        422: {
+            "description": "Адрес не удалось геокодировать (проверьте адрес)",
+            "content": {"application/json": {
+                "example": {"detail": "Could not geocode address: Неизвестный адрес"}}},
+        },
+        503: {
+            "description": "Сервис геокодирования (dispatch) недоступен",
+            "content": {"application/json": {
+                "example": {"detail": "Geocoder service is unavailable"}}},
+        },
     },
 )
 async def update_order(
@@ -329,9 +407,10 @@ async def update_order(
     req: UpdateOrderRequest,
     user: tuple[int, str] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
+    geocoder: DispatchGeocoder = Depends(get_geocoder),
 ) -> OrderResponse:
     user_id, role = user
-    service = OrderService(db)
+    service = OrderService(db, geocoder)
     try:
         order = await service.update_order(order_id, user_id, role, req)
     except AccessDeniedError as e:
@@ -340,6 +419,8 @@ async def update_order(
         raise _not_found()
     except StatusConflictError as e:
         return _conflict(e)  # type: ignore[return-value]
+    except (GeocodeNotFoundError, GeocoderUnavailableError) as e:
+        raise _geocode_error(e) from e
     return _card(order)
 
 

@@ -2,7 +2,11 @@
 Pydantic-схемы модуля orders: запросы и ответы /v1/orders/* и /internal/*.
 
 Address берём из common.event_models (text, lat, lon, extra) — единый контракт
-для всей системы. OrderStatus/Initiator — из common.enums. Границы полей
+для всей системы: в сохранённом заказе, событиях и ответах координаты
+обязательны. Запросы создания/расчёта/изменения принимают AddressInput:
+текст адреса обязателен, а lat/lon опциональны — если их нет, core получает
+координаты у геокодера dispatch до записи заказа (см. orders/geocoder.py).
+OrderStatus/Initiator — из common.enums. Границы полей
 зеркалят мобильную форму (АК-8: вес 0,1–30 кг, размер S/M/L), чтобы плохой
 ввод отсекался на сервере так же, как в клиенте.
 ID — int (BigInteger autoincrement в БД).
@@ -12,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from common.enums import Initiator, OrderStatus
 from common.event_models import Address
@@ -52,10 +56,31 @@ class Recipient(BaseModel):
 # Запросы (Request) — публичный API
 # =====================================================================
 
+class AddressInput(BaseModel):
+    """Адрес в запросе (форма заказа/расчёта/правки).
+
+    `text` обязателен; `lat`/`lon` можно не передавать — тогда core
+    геокодирует адрес через dispatch (POST /internal/routing/geocode) до
+    записи заказа. Если координаты пришли (карта, старый клиент, тесты) —
+    используются как есть, геокодер не вызывается. Передавать только одну
+    координату из пары нельзя (422).
+    """
+    text: str = Field(..., min_length=1, max_length=200, examples=["Лиговский пр., д. 50"])
+    lat: Optional[float] = Field(None, ge=-90, le=90, examples=[59.92])
+    lon: Optional[float] = Field(None, ge=-180, le=180, examples=[30.36])
+    extra: Optional[str] = Field(None, max_length=100, examples=["офис 12"])
+
+    @model_validator(mode="after")
+    def _validate_coordinates(self) -> "AddressInput":
+        if (self.lat is None) != (self.lon is None):
+            raise ValueError("lat и lon передаются только вместе")
+        return self
+
+
 class CreateOrderRequest(BaseModel):
-    """Создание заказа клиентом (адреса с точками с карты)."""
-    pickup: Address
-    dropoff: Address
+    """Создание заказа клиентом (адреса текстом; координаты — с карты или по геокодеру)."""
+    pickup: AddressInput
+    dropoff: AddressInput
     parcel: Parcel
     recipient: Recipient
     comment: Optional[str] = Field(None, max_length=1000, examples=["Позвонить за час"])
@@ -67,9 +92,10 @@ class UpdateOrderRequest(BaseModel):
     Менять можно только содержимое доставки: адреса, посылку, получателя,
     комментарий. Идентификаторы, статус, источник (клиент/партнёр) — нет:
     смена состава полей заказа идёт через создание/отмену, а не через PATCH.
+    Адрес без координат геокодируется так же, как при создании.
     """
-    pickup: Optional[Address] = None
-    dropoff: Optional[Address] = None
+    pickup: Optional[AddressInput] = None
+    dropoff: Optional[AddressInput] = None
     parcel: Optional[Parcel] = None
     recipient: Optional[Recipient] = None
     comment: Optional[str] = Field(None, max_length=1000, examples=["Позвонить за час"])
@@ -82,8 +108,8 @@ class CancelOrderRequest(BaseModel):
 
 class QuoteRequest(BaseModel):
     """Расчёт стоимости/ETA без создания заказа (предпросмотр в мобильной форме)."""
-    pickup: Address
-    dropoff: Address
+    pickup: AddressInput
+    dropoff: AddressInput
     parcel: Parcel
 
 
