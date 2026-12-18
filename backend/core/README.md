@@ -36,6 +36,7 @@
 | `GET /internal/orders/pending?limit=50` — снимки `created`, не тестовые, старые первыми | dispatch (ФТ-25) |
 | `GET /internal/orders/{id}/participant?user_id&role` | tracking (M10, WebSocket) |
 | `GET /internal/couriers/{courier_id}/orders/active` | dispatch (M8, маршрут) |
+| `GET /internal/users/{user_id}/contacts` — `{email, device_token}` (notify: push/email по users.id) | notify (M12) |
 
 **События** (outbox → `delivery.events`, конверт `EventEnvelope` из common):
 
@@ -45,6 +46,12 @@
 | `order.assigned` | `/internal/orders/{id}/assign` (успех) |
 | `order.released` | отказ курьера / снятие |
 | `order.status_changed` | отмена, статусы курьером |
+
+В каждом снимке заказа (OrderSnapshot) есть пара идентификаторов курьера:
+`courier_id` — couriers.id (как в БД), `courier_user_id` — users.id того же
+курьера (для notify: курьерские push/e-mail создаются по нему). В `order.released`
+дополнительно `previous_courier_id` + `previous_courier_user_id` снимаемого.
+None — курьер не назначен/профиля нет: уведомления просто не создаются.
 
 Сборка payload заказа — только `app/modules/orders/snapshot.py::build_order_snapshot`
 (одна функция на все события и internal-ответы).

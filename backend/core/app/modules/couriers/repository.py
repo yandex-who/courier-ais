@@ -31,3 +31,9 @@ class CourierRepository:
             select(Courier.id).where(Courier.user_id == user_id)
         )
         return res.scalar_one_or_none()
+
+    async def get_profile_by_id(self, courier_id: int) -> Courier | None:
+        """Профиль по couriers.id — обратный маппинг для событий (notify):
+        courier_user_id в OrderSnapshot и previous_courier_user_id в
+        order.released берутся из couriers.user_id, а не из couriers.id."""
+        return await self.session.get(Courier, courier_id)

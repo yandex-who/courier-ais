@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Курьерская АИС: Ядро",
-    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.4):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- внутренние ручки для dispatch/tracking: assign (200/409, FOR UPDATE), pending, participant, активные заказы курьера — скрыты из OpenAPI.\n\nЗаглушки (помечены «(заглушка)»): смены курьера, геопозиция (tracking), модули partners/admin/reports.",
-    "version": "0.4.0"
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.5):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- внутренние ручки для dispatch/tracking/notify: assign (200/409, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): смены курьера, геопозиция (tracking), модули partners/admin/reports.",
+    "version": "0.5.0"
   },
   "paths": {
     "/v1/auth/register": {

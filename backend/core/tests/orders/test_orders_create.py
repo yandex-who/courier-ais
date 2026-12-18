@@ -92,6 +92,10 @@ class TestCreateOrder:
         assert payload.order.pickup.text == "Лиговский пр., д. 50"
         assert payload.order.recipient_phone == RECIPIENT["phone"]
         assert payload.order.is_test is False
+        # курьера при создании нет — оба идентификатора None (notify тогда
+        # создаёт только клиентские уведомления)
+        assert payload.order.courier_id is None
+        assert payload.order.courier_user_id is None
 
     def test_transaction_rolls_back_everything_on_failure(self, client, client_and_users, monkeypatch):
         """Сбой записи события — в БД нет ни заказа, ни истории, ни события."""

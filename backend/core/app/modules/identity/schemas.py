@@ -130,3 +130,14 @@ class LogoutResponse(BaseModel):
 class HTTPValidationError(BaseModel):
     """Валидация ошибки."""
     detail: list[dict] = Field(..., examples=[{"loc": ["body", "email"], "msg": "invalid email", "type": "value_error"}])
+
+
+class UserContactsResponse(BaseModel):
+    """Контакты пользователя для notify (GET /internal/users/{id}/contacts).
+
+    device_token — push-токен устройства. Пока колонки в users нет, ручка
+    отдаёт None: push-строки пропускаются, e-mail продолжает работать
+    (требование notify: null — штатный ответ, не ошибка).
+    """
+    email: str | None = None
+    device_token: str | None = None

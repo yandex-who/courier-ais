@@ -101,6 +101,18 @@ class OrderService:
         await self.session.flush()
         await self.session.refresh(order)
 
+    async def _courier_user_id(self, courier_id: int | None) -> int | None:
+        """users.id курьера по couriers.id — обратный маппинг для notify.
+
+        courier_user_id в событиях обязан быть users.id (courier_id в БД —
+        couriers.id; notify не должен угадывать). Профиль не найден → None:
+        курьерские уведомления не создаются, ошибок и падений нет.
+        """
+        if courier_id is None:
+            return None
+        profile = await self.couriers.get_profile_by_id(courier_id)
+        return profile.user_id if profile else None
+
     # ------------------------------------------------------------------
     # Чтение: карточка и списки
     # ------------------------------------------------------------------
@@ -343,6 +355,9 @@ class OrderService:
         old_status = order.status
         order.status = transition(old_status, OrderStatus.ASSIGNED, initiator)
         order.courier_id = courier_id
+        # users.id назначенного курьера для order.assigned / OrderSnapshot (notify):
+        # courier_id в событии — couriers.id, courier_user_id — users.id.
+        courier_user_id = await self._courier_user_id(courier_id)
 
         self.orders.add_history(
             StatusHistory(
@@ -359,7 +374,7 @@ class OrderService:
             OutboxEvent,
             EventEnvelope.wrap(
                 OrderAssigned(
-                    order=build_order_snapshot(order),
+                    order=build_order_snapshot(order, courier_user_id),
                     courier_id=courier_id,
                     initiator=initiator,
                 ),
@@ -392,6 +407,9 @@ class OrderService:
 
         old_status = order.status
         previous_courier_id = order.courier_id
+        # users.id снимаемого курьера для order.released (notify):
+        # previous_courier_id — couriers.id, previous_courier_user_id — users.id.
+        previous_courier_user_id = await self._courier_user_id(previous_courier_id)
         order.status = transition(old_status, OrderStatus.CREATED, Initiator.SYSTEM)
         order.courier_id = None  # заказ возвращается в очередь назначений
 
@@ -410,8 +428,9 @@ class OrderService:
             OutboxEvent,
             EventEnvelope.wrap(
                 OrderReleased(
-                    order=build_order_snapshot(order),
+                    order=build_order_snapshot(order),  # курьера уже нет → courier_user_id=None
                     previous_courier_id=previous_courier_id,
+                    previous_courier_user_id=previous_courier_user_id,
                     initiator=Initiator.SYSTEM,
                     reason=reason,
                 ),
@@ -449,6 +468,10 @@ class OrderService:
                 reason=str(e),
             ) from e
 
+        # users.id курьера в событии (notify): у заказа courier_id — couriers.id,
+        # поэтому резолвим профиль и берём couriers.user_id.
+        courier_user_id = await self._courier_user_id(order.courier_id)
+
         self.orders.add_history(
             StatusHistory(
                 order_id=order.id,
@@ -463,7 +486,7 @@ class OrderService:
             OutboxEvent,
             EventEnvelope.wrap(
                 OrderStatusChanged(
-                    order=build_order_snapshot(order),
+                    order=build_order_snapshot(order, courier_user_id),
                     old_status=old_status,
                     new_status=order.status,
                     initiator=Initiator.COURIER,
@@ -491,9 +514,17 @@ class OrderService:
 
     async def active_orders_by_courier(self, courier_id: int) -> list[dict]:
         """GET /internal/couriers/{id}/orders/active: активные заказы курьера
-        (assigned/picked_up/in_transit) снимками — для построения маршрута (M8)."""
+        (assigned/picked_up/in_transit) снимками — для построения маршрута (M8).
+
+        courier_user_id в каждом снимке — users.id курьера (notify/интеграции);
+        резолвим один раз, заказы у курьера все с одним и тем же courier_id.
+        """
+        courier_user_id = await self._courier_user_id(courier_id)
         orders = await self.orders.list_by_courier(courier_id)
-        return [build_order_snapshot(o).model_dump(mode="json") for o in orders]
+        return [
+            build_order_snapshot(o, courier_user_id).model_dump(mode="json")
+            for o in orders
+        ]
 
     async def participant(self, order_id: int, user_id: int, role: str) -> ParticipantResponse:
         """GET /internal/orders/{id}/participant: проверка участника (M10, WS).

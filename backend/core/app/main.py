@@ -28,6 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import RABBITMQ_URL, validate_config
 from app.modules.identity.api import router as identity_router
+from app.modules.identity.internal_api import router as identity_internal_router
 from app.modules.couriers.api import router as couriers_router
 from app.modules.orders.api import router as orders_router
 from app.modules.orders.internal_api import router as orders_internal_router
@@ -96,19 +97,21 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Курьерская АИС: Ядро",
-    version="0.4.0",
+    version="0.5.0",
     description=(
         "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, "
         "администрирование, отчётность.\n\n"
-        "Реальная логика (v0.4):\n"
+        "Реальная логика (v0.5):\n"
         "- identity: register/login/refresh/logout/me;\n"
         "- orders: создание (заказ + история + order.created одной транзакцией), "
         "карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт "
         "стоимости/ETA (/quote);\n"
         "- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, "
         "отказ курьера (order.released); события публикует OutboxRelay;\n"
-        "- внутренние ручки для dispatch/tracking: assign (200/409, FOR UPDATE), "
-        "pending, participant, активные заказы курьера — скрыты из OpenAPI.\n\n"
+        "- внутренние ручки для dispatch/tracking/notify: assign (200/409, FOR UPDATE), "
+        "pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n"
+        "- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id "
+        "в order.released — для notify.\n\n"
         "Заглушки (помечены «(заглушка)»): смены курьера, геопозиция (tracking), "
         "модули partners/admin/reports."
     ),
@@ -126,6 +129,7 @@ app.add_middleware(
 )
 
 app.include_router(identity_router)
+app.include_router(identity_internal_router)  # /internal/users/{id}/contacts — скрыт из OpenAPI
 app.include_router(couriers_router)
 app.include_router(orders_router)
 app.include_router(orders_internal_router)   # /internal/* — скрыт из OpenAPI

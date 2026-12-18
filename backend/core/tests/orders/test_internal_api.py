@@ -80,6 +80,10 @@ class TestAssign:
         assert payload.initiator == Initiator.SYSTEM
         assert payload.order.order_id == oid
         assert payload.order.courier_id == seeded["ivan_profile"]
+        # обратный маппинг: courier_id — couriers.id, а courier_user_id (для
+        # notify) — users.id того же курьера, из couriers.user_id
+        # (ivan_uid != ivan_profile: ids в users и couriers — независимые)
+        assert payload.order.courier_user_id == seeded["ivan_uid"]
 
     def test_second_assign_conflicts_409(self, client, seeded):
         """Два подряд назначения: первый — 200, второй видит не-created → 409.
@@ -160,6 +164,7 @@ class TestPending:
         assert set(snap.keys()) == set(OrderSnapshot.model_fields.keys())
         assert snap["pickup"]["text"] == "Лиговский пр., д. 50"
         assert snap["recipient_phone"] == "+79112345678"
+        assert snap["courier_user_id"] is None  # курьер не назначен
 
 
 class TestParticipant:
@@ -253,9 +258,12 @@ class TestCourierActiveOrders:
         assert sorted(ids) == sorted([oid1, oid2])
         for s in r.json():
             assert s["courier_id"] == seeded["ivan_profile"]
+            # users.id курьера в каждом снимке — для notify
+            assert s["courier_user_id"] == seeded["ivan_uid"]
             assert s["status"] in ("assigned", "in_transit")
 
     def test_empty_list_for_unknown_courier(self, client, seeded):
+        """Профиля (999999) нет: пустой список без ошибок."""
         r = client.get("/internal/couriers/999999/orders/active")
         assert r.status_code == 200
         assert r.json() == []

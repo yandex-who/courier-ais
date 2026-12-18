@@ -67,3 +67,55 @@ ORDER_SIZE_COEF_L=1.6
 ```
 
 Зависимостей новых нет (aio-pika уже в pyproject); Dockerfile менять не нужно.
+
+---
+
+# CHANGES — интеграция с notify (v0.4.0 → v0.5.0)
+
+Требования notify (M12): курьерские push/e-mail создаются по `users.id`, а не по
+`couriers.id`. Реализованы полностью; **контракт событий менялся — PR обязан
+нести метку `contract-change`**.
+
+## Контракт common/event_models.py (изменение!)
+
+| Модель | Что добавлено |
+|---|---|
+| `OrderSnapshot` | `courier_user_id: int \| None` — users.id курьера; заполняется во всех событиях (created/assigned/status_changed/released) и /internal-ответах. None — курьер не назначен/профиля нет: курьерские уведомления не создаются, ошибок нет |
+| `OrderReleased` | `previous_courier_user_id: int \| None` — users.id снимаемого курьера (previous_courier_id остаётся couriers.id) |
+
+Оба поля опциональные (`None` по умолчанию) — старые события в RabbitMQ/очередях
+остаются валидными, потребители не ломаются при развёртывании.
+
+## Изменённые файлы core
+
+| Файл | Что изменилось |
+|---|---|
+| `app/modules/couriers/repository.py` | + `get_profile_by_id(couriers.id)` — обратный маппинг для courier_user_id |
+| `app/modules/orders/service.py` | + `_courier_user_id()`: couriers.id → users.id через профиль; заполняется в assign (снимок order.assigned), release (previous_courier_user_id), статусах курьера (снимок status_changed), активных заказах курьера |
+| `app/modules/orders/snapshot.py` | `build_order_snapshot(order, courier_user_id=None)` — параметр с защитой: courier_user_id не проставляется, если в заказе нет courier_id |
+| `app/modules/identity/schemas.py` | + `UserContactsResponse` (email, device_token) |
+| `app/modules/identity/internal_api.py` | НОВЫЙ: `GET /internal/users/{user_id}/contacts` — 200 `{email, device_token:null}`, 404 если пользователя нет; без JWT (закрытая docker-сеть), скрыт из OpenAPI |
+| `app/main.py` | include identity-internal роутера; версия 0.5.0 |
+| `tests/identity/test_identity_internal.py` | НОВЫЙ: contacts 200/404/без JWT, courier_user_id — тоже users.id |
+| `tests/orders/*` | ассерты courier_user_id/previous_courier_user_id в событиях (assign, released, status_changed, created, active) |
+
+`order.eta_changed` core НЕ публикует (его публикует dispatch, там client_id уже
+users.id) — пункт требований не требует изменений в core.
+
+## Решения, которые стоит проверить на ревью
+
+6. **Обратный маппинг — SELECT на каждое событие с курьером** (профиль по
+   `couriers.id` из `session.get`). Проще и честнее, чем денормализация
+   `orders.courier_user_id` колонкой (та потребовала бы миграцию и могла
+   разъезжаться при переносе заказа). Нагрузка: +1 SELECT на мутацию заказа.
+7. **`device_token` всегда `null`** — колонки/хранилища токенов пока нет. Контракт
+   разрешает null («push-строки skipped, лента работает»). Появится хранилище —
+   значение потечёт без изменения контракта ручки.
+8. **Ручка contacts живёт в identity** (владелец таблицы users), не в orders.
+   Mount: отдельный internal-роутер, тот же паттерн include_in_schema=False.
+9. **`courier.shift_changed` НЕ несёт courier_user_id** — в требованиях его нет;
+   если notify нужен user_id и для смен (например «смена окончена»), это ещё одно
+   изменение контракта — пусть явно запросит.
+10. **Поля опциональные в контракте** (не required) — иначе старые события в
+    очередях при развёртывании стали бы невалидными. Consumers'ам рекомендуется
+    обрабатывать None без ошибок (notify уже так умеет).

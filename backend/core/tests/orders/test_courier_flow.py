@@ -74,6 +74,9 @@ class TestCourierStatusFlow:
         assert isinstance(last, OrderStatusChanged)
         assert last.new_status == OrderStatus.DELIVERED
         assert last.initiator == Initiator.COURIER
+        # courier_user_id в снимке — users.id курьера (notify), не couriers.id
+        assert last.order.courier_id == seeded["ivan_profile"]
+        assert last.order.courier_user_id == seeded["ivan_uid"]
 
     def test_skip_transition_409(self, client, seeded):
         """Пропуск перехода (assigned → in_transit) — 409."""
@@ -129,9 +132,14 @@ class TestCourierRefuse:
         payload = EventEnvelope.model_validate(released[0].payload).parse()
         assert isinstance(payload, OrderReleased)
         assert payload.previous_courier_id == seeded["ivan_profile"]
+        # previous_courier_user_id — users.id снимаемого курьера (notify),
+        # не путать с previous_courier_id (couriers.id)
+        assert payload.previous_courier_user_id == seeded["ivan_uid"]
         assert payload.initiator == Initiator.SYSTEM
         assert payload.reason == "Сломалась машина"
         assert payload.order.status == OrderStatus.CREATED
+        assert payload.order.courier_id is None      # курьера уже нет
+        assert payload.order.courier_user_id is None  # и его users.id тоже
 
     def test_refuse_after_pickup_409(self, client, seeded):
         """После «Забран» отказ невозможен — посылка уже у курьера."""
