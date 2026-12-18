@@ -1,9 +1,11 @@
 [extend]
 useDefault = true
 
+# Тестовые секреты (JWT_SECRET в conftest/тестах) — не утечки.
+# CI-скан gitleaks идёт по всей истории репозитория, включая коммиты других веток.
 [[rules]]
 id = "generic-api-key"
 [rules.allowlist]
 paths = [
-    '''backend/core/tests/''',
+    '''backend/[^/]+/tests/''',
 ]

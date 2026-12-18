@@ -48,6 +48,8 @@ class NotificationType(StrEnum):
     COURIER_ON_THE_WAY = "courier_on_the_way"  # Курьер в пути
     DELIVERED = "delivered"                # Доставлено
     CANCELLED = "cancelled"                # Отмена
+    ORDER_REMOVED = "order_removed"  # заказ снят с курьера (переназначение админом)
+    ETA_CHANGED = "eta_changed"  # ожидаемое время доставки изменилось больше чем на 10 минут
 
 
 class NotificationChannel(StrEnum):
