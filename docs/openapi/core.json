@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Курьерская АИС: Ядро",
-    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность. Эндпойнты с бизнес-логикой — заглушки для OpenAPI v0; реальная логика будет добавлена на следующей неделе.",
-    "version": "0.1.0"
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.6):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end меняют shift_status в БД и публикуют courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): геопозиция (tracking), модули partners/admin/reports.",
+    "version": "0.6.0"
   },
   "paths": {
     "/v1/auth/register": {
@@ -12,7 +12,7 @@
           "identity"
         ],
         "summary": "Регистрация пользователя",
-        "description": "Регистрация нового клиента или курьера. Заглушка — возвращает пример.",
+        "description": "Создаёт нового пользователя и выдаёт пару JWT токенов. Email строго local@domain.tld, пароль — минимум 12 символов, буквы и цифры.",
         "operationId": "register_v1_auth_register_post",
         "requestBody": {
           "content": {
@@ -30,7 +30,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MeResponse"
+                  "$ref": "#/components/schemas/TokenResponse"
                 }
               }
             }
@@ -54,6 +54,7 @@
           "identity"
         ],
         "summary": "Вход в систему",
+        "description": "Проверяет credentials и выдаёт пару JWT токенов (expires_in — срок жизни access-токена в миллисекундах).",
         "operationId": "login_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -94,7 +95,8 @@
         "tags": [
           "identity"
         ],
-        "summary": "Обновить access-токен",
+        "summary": "Обновить токены",
+        "description": "Принимает refresh-токен (typ=refresh), отзывает его (ротация) и выдаёт новую пару. Access-токен здесь не принимается.",
         "operationId": "refresh_v1_auth_refresh_post",
         "requestBody": {
           "content": {
@@ -135,18 +137,46 @@
         "tags": [
           "identity"
         ],
-        "summary": "Выйти",
-        "description": "Инвалидирует текущую пару токенов. Заглушка.",
+        "summary": "Выход (инвалидация refresh-токена)",
+        "description": "Отзывает предъявленный refresh-токен по jti до истечения его срока. Refresh одноразовый: новый выдаётся только на /refresh (ротация). Повторный logout тем же токеном идемпотентен: revoked=False. Невалидный токен — 401.",
         "operationId": "logout_v1_auth_logout_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Logout V1 Auth Logout Post"
+                  "$ref": "#/components/schemas/LogoutResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refresh-токен невалиден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid refresh token"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -160,6 +190,7 @@
           "identity"
         ],
         "summary": "Профиль текущего пользователя",
+        "description": "Данные авторизованного пользователя: id, имя, email, телефон, роль, status (UI проверяет `user.status !== \"active\"`) и created_at.",
         "operationId": "me_v1_auth_me_get",
         "responses": {
           "200": {
@@ -172,7 +203,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/couriers/shift/start": {
@@ -181,6 +217,7 @@
           "couriers"
         ],
         "summary": "Открыть смену",
+        "description": "Курьер выходит на смену: `shift_status` в БД меняется на\n`free`, публикуется `courier.shift_changed` (той же транзакцией). После этого\nкурьер виден в `/internal/couriers/available` для автоназначения, пока не\nзаполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без\nизменений и без события (идемпотентно).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
         "operationId": "start_shift_v1_couriers_shift_start_post",
         "responses": {
           "200": {
@@ -192,8 +229,33 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Токен не передан или недействителен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "JWT token is required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier profile not found"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/couriers/shift/end": {
@@ -202,6 +264,7 @@
           "couriers"
         ],
         "summary": "Закрыть смену",
+        "description": "Курьер уходит со смены: `shift_status` в БД меняется на\n`off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение\nперестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`\nего не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в\nстатусе `off` — 200 без изменений и без события.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
         "operationId": "end_shift_v1_couriers_shift_end_post",
         "responses": {
           "200": {
@@ -213,8 +276,33 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Токен не передан или недействителен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "JWT token is required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier profile not found"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/couriers/orders": {
@@ -223,6 +311,7 @@
           "couriers"
         ],
         "summary": "Назначенные заказы курьера",
+        "description": "Активные заказы текущего курьера (assigned / picked_up / in_transit),\nновые сверху. Требуется Bearer JWT с ролью COURIER.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
         "operationId": "list_courier_orders_v1_couriers_orders_get",
         "responses": {
           "200": {
@@ -231,6 +320,109 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CourierOrdersListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан или недействителен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "JWT token is required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier profile not found"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/couriers/orders/{order_id}": {
+      "get": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Карточка заказа (только для назначенного курьера)",
+        "description": "Возвращает карточку заказа только если он назначен текущему курьеру.\nТребуется Bearer JWT с ролью COURIER.\n\n**Правила доступа:**\n- Курьер видит только заказы, назначенные его профилю. Профиль берётся из\n  claim `courier_id` JWT (ревью: STUB_COURIER_ID → TokenData.courier_id),\n  для старых токенов — из БД по `couriers.user_id`;\n- Статус не ограничивает чтение: карточка доступна и до забора, и в пути,\n  и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам\n  перестаёт быть видимым);\n- lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, недействителен или отозван\n- `403 Forbidden` — роль токена не COURIER, либо у курьера нет профиля в `core.couriers`\n- `404 Not Found` — заказ не существует или не назначен курьеру\n(существование чужих заказов не раскрываем)",
+        "operationId": "get_courier_order_v1_couriers_orders__order_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourierOrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан или недействителен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "JWT token is required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier profile not found"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не существует или не назначен курьеру",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -244,8 +436,13 @@
           "couriers"
         ],
         "summary": "Принять заказ (курьером)",
-        "description": "Курьер подтверждает, что берёт заказ в работу.",
+        "description": "Назначенный заказ переводится в работу курьером. **(заглушка)**",
         "operationId": "accept_order_v1_couriers_orders__order_id__accept_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "order_id",
@@ -287,8 +484,13 @@
           "couriers"
         ],
         "summary": "Отказаться от заказа (до забора)",
-        "description": "Курьер отказывается от заказа — статус возвращается в CREATED.",
+        "description": "Курьер отказывается от назначенного заказа с обязательным\nкомментарием: заказ возвращается в `created`, курьер сбрасывается\n(`ReleaseOrder`), публикуется `order.released` с previous_courier_id —\ndispatch переназначит. Отказ возможен только до «Забран» (после — 409).\n\n**Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,\n`404` — заказ не назначен курьеру, `409` — заказ уже «Забран»/в пути.",
         "operationId": "refuse_order_v1_couriers_orders__order_id__refuse_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "order_id",
@@ -321,6 +523,18 @@
               }
             }
           },
+          "409": {
+            "description": "Отказ недоступен: заказ уже «Забран» и далее",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "order_not_refusable",
+                  "current_status": "picked_up",
+                  "reason": "Refuse is allowed only before pickup"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -340,8 +554,13 @@
           "couriers"
         ],
         "summary": "Обновить статус заказа курьером",
-        "description": "Курьер переводит заказ в PICKED_UP, IN_TRANSIT или DELIVERED.",
+        "description": "Курьер переводит СВОЙ заказ по статус-машине:\nPICKED_UP («Забран») → IN_TRANSIT («В пути») → DELIVERED («Доставлен»).\nПропуск перехода — 409; время фиксирует сервер; история — с инициатором\n«Курьер»; событие `order.status_changed` уходит в той же транзакции, что\nи изменение заказа.\n\n**Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,\n`404` — заказ не назначен курьеру, `409` — недопустимый переход.",
         "operationId": "update_order_status_v1_couriers_orders__order_id__status_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "order_id",
@@ -374,6 +593,18 @@
               }
             }
           },
+          "409": {
+            "description": "Недопустимый переход (пропуск статуса / из конечного)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "invalid_transition",
+                  "current_status": "assigned",
+                  "reason": "Переход 'assigned' → 'delivered' не разрешён"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -393,7 +624,7 @@
           "couriers"
         ],
         "summary": "Передать геопозицию",
-        "description": "Курьер шлёт свои координаты. Заглушка — всегда 204.",
+        "description": "Курьер передаёт свою геопозицию. **(заглушка)** — запись геопозиции в сервисе tracking.",
         "operationId": "update_location_v1_couriers_location_post",
         "requestBody": {
           "content": {
@@ -422,14 +653,66 @@
         }
       }
     },
+    "/v1/orders/quote": {
+      "post": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Расчёт стоимости и ETA (предпросмотр)",
+        "description": "Считает стоимость и оценку времени для формы нового заказа БЕЗ создания заказа: база + за каждый начавшийся км × коэффициент размера (S/M/L); расстояние — по прямой между точками забора и доставки. Точный ETA придёт событием `order.eta_changed` после создания, здесь — запасной расчёт. Только роль `client`.",
+        "operationId": "quote_order_v1_orders_quote_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/orders": {
       "post": {
         "tags": [
           "orders"
         ],
         "summary": "Создать заказ (клиент)",
-        "description": "Создаёт новый заказ от лица авторизованного клиента. Заглушка — возвращает пример ответа, в БД ничего не пишет.",
+        "description": "Создаёт заказ от лица авторизованного клиента: заказ, запись в журнале\nстатусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией\n(откат не оставляет полузаписей). Стоимость считается на лету и не хранится.\n\nТолько роль `client` (партнёры создают заказы через свой модуль по api-key,\nадмин заказы не создаёт).",
         "operationId": "create_order_v1_orders_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -451,6 +734,26 @@
               }
             }
           },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не client",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Role 'admin' is not allowed for this action"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -467,9 +770,14 @@
         "tags": [
           "orders"
         ],
-        "summary": "Список заказов клиента",
-        "description": "Возвращает пагинированный список заказов текущего клиента.",
+        "summary": "Список заказов (клиент — свои, админ — все)",
+        "description": "Пагинированный список заказов. Клиент видит только СВОИ заказы, админ —\nвсе (проверка права «клиент видит только свои» — в service-слое).\n\nФильтры:\n- `scope=active` — в работе (created/assigned/picked_up/in_transit);\n- `scope=history` — завершённые (delivered/cancelled);\n- без scope — все; `status` уточняет конкретный статус внутри скоупа.\n\nКурьеру список закрыт (403): его заказы — GET /v1/couriers/orders.",
         "operationId": "list_orders_v1_orders_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "page",
@@ -499,6 +807,28 @@
               "default": 20,
               "title": "Page Size"
             }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(active|history)$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "active — в работе, history — завершённые",
+              "examples": [
+                "active"
+              ],
+              "title": "Scope"
+            },
+            "description": "active — в работе, history — завершённые"
           },
           {
             "name": "status",
@@ -549,9 +879,14 @@
         "tags": [
           "orders"
         ],
-        "summary": "Карточка заказа",
-        "description": "Возвращает полную карточку заказа по id.",
+        "summary": "Карточка заказа (участники: клиент, назначенный курьер, админ)",
+        "description": "Возвращает полную карточку заказа по id (со стоимостью, вычисляемой на лету).\nТребуется Bearer JWT.\n\n**Правила доступа (участники заказа):**\n- `client` — заказ, который он создал (`orders.client_id` = его `users.id`);\n- `courier` — заказ, назначенный его профилю (`orders.courier_id` → `core.couriers.id`\n  по `users.id` из JWT), в любом статусе: курьеру нужна карточка и до забора,\n  и в пути, и после доставки;\n- `admin` — любой заказ (staff).\n\nПартнёры читают свои заказы через api-key (модуль partners), сюда не входят.\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, невалиден или истёк;\n- `403 Forbidden` — у курьера из токена нет профиля в `core.couriers` (неучтённый курьер);\n- `404 Not Found` — заказ не существует **или** не является вашим\n  (существование чужих заказов не раскрываем).",
         "operationId": "get_order_v1_orders__order_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "order_id",
@@ -574,6 +909,134 @@
               }
             }
           },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Курьер без профиля в core.couriers (неучтённый курьер)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier profile not found"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не существует или вызывающий не его участник",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Изменить заказ (до «Забран»)",
+        "description": "Изменение содержимого доставки: адреса, посылка, получатель, комментарий.\nДоступно, пока заказ в статусе `created`/`assigned` — после «Забран»\nпосылка уже у курьера и изменение отклоняется `409` (`order_not_editable`).\n\nПрава: клиент-владелец или админ. Событие не публикуется — контракта\n`order.updated` нет, а контракты меняются только через PR в `common`.",
+        "operationId": "update_order_v1_orders__order_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не допущена (курьер) или чужой профиль",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier role cannot edit orders"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не существует или не ваш (не раскрываем)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Заказ уже «Забран»/в пути/завершён — изменение недоступно",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "order_not_editable",
+                  "current_status": "picked_up",
+                  "reason": "Order can be edited only before pickup"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -592,9 +1055,14 @@
         "tags": [
           "orders"
         ],
-        "summary": "Отменить заказ",
-        "description": "Отмена заказа клиентом/партнёром/админом по правилам статус-машины.",
+        "summary": "Отменить заказ (клиент/админ)",
+        "description": "Отмена с ОБЯЗАТЕЛЬНОЙ причиной. Клиент отменяет свой заказ до «Забран»\n(после — `409`); админ — на любом статусе, кроме «Доставлен». Курьер\nзаказы не отменяет (`403`).\n\nИстория и событие `order.status_changed` (new_status=`cancelled`,\ncomment=причина) пишутся одной транзакцией.",
         "operationId": "cancel_order_v1_orders__order_id__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "order_id",
@@ -627,6 +1095,48 @@
               }
             }
           },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Invalid or expired token"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не допущена (курьер / партнёр без JWT)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier role required to cancel orders"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не существует или не ваш",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Отмена недопустима по статус-машине (например, после «Забран»)",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "invalid_transition",
+                  "current_status": "picked_up",
+                  "reason": "'client' не может отменить заказ в статусе 'picked_up'"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -646,7 +1156,7 @@
           "orders"
         ],
         "summary": "Отследить заказ",
-        "description": "Текущая геопозиция курьера и ETA для заказа в доставке.",
+        "description": "Текущая геопозиция курьера и ETA для заказа в доставке. **(заглушка)** — реальное положение и ETA отдаёт сервис tracking (WebSocket + Redis); эндпойнт останется как REST-фолбэк для карточки заказа.",
         "operationId": "track_order_v1_orders__order_id__track_get",
         "parameters": [
           {
@@ -1191,7 +1701,7 @@
           "reason"
         ],
         "title": "CancelOrderRequest",
-        "description": "Отмена заказа."
+        "description": "Отмена заказа. Причина обязательна (план работ: «отмена с обязательной причиной»)."
       },
       "CourierOrderResponse": {
         "properties": {
@@ -1328,7 +1838,7 @@
           "recipient"
         ],
         "title": "CreateOrderRequest",
-        "description": "Создание заказа клиентом."
+        "description": "Создание заказа клиентом (адреса с точками с карты)."
       },
       "DashboardResponse": {
         "properties": {
@@ -1450,14 +1960,15 @@
             "type": "string",
             "title": "Email",
             "examples": [
-              "ivan@example.com"
+              "user@example.com"
             ]
           },
           "password": {
             "type": "string",
+            "minLength": 1,
             "title": "Password",
             "examples": [
-              "strong-password"
+              "SuperPassword123"
             ]
           }
         },
@@ -1467,7 +1978,49 @@
           "password"
         ],
         "title": "LoginRequest",
-        "description": "Вход в систему по email + пароль."
+        "description": "Вход в систему."
+      },
+      "LogoutRequest": {
+        "properties": {
+          "refresh_token": {
+            "type": "string",
+            "title": "Refresh Token",
+            "examples": [
+              "refresh_token_abc123"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "refresh_token"
+        ],
+        "title": "LogoutRequest",
+        "description": "Выход: отзываем предъявленный refresh-токен (и его jti запоминаем\nдо истечения срока его жизни)."
+      },
+      "LogoutResponse": {
+        "properties": {
+          "revoked": {
+            "type": "boolean",
+            "title": "Revoked",
+            "examples": [
+              true
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": "Logged out",
+            "examples": [
+              "Logged out"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "revoked"
+        ],
+        "title": "LogoutResponse",
+        "description": "Подтверждение выхода."
       },
       "MeResponse": {
         "properties": {
@@ -1482,14 +2035,14 @@
             "type": "string",
             "title": "Name",
             "examples": [
-              "Иван Иванов"
+              "Иван"
             ]
           },
           "email": {
             "type": "string",
             "title": "Email",
             "examples": [
-              "ivan@example.com"
+              "user@example.com"
             ]
           },
           "phone": {
@@ -1500,9 +2053,10 @@
             ]
           },
           "role": {
-            "$ref": "#/components/schemas/Role",
+            "type": "string",
+            "title": "Role",
             "examples": [
-              "client"
+              "courier"
             ]
           },
           "status": {
@@ -1529,7 +2083,7 @@
           "created_at"
         ],
         "title": "MeResponse",
-        "description": "Текущий пользователь."
+        "description": "Профиль текущего пользователя.\n\nstatus и created_at добавлены по ревью: UI проверяет\n`user.status !== \"active\"` (заблокированные пользователи) и показывает\nдату регистрации (created_at)."
       },
       "OrderListResponse": {
         "properties": {
@@ -1571,6 +2125,55 @@
         ],
         "title": "OrderListResponse",
         "description": "Пагинированный список заказов."
+      },
+      "OrderQuoteResponse": {
+        "properties": {
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
+          "distance_km": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Distance Km",
+            "examples": [
+              3.2
+            ]
+          },
+          "eta_minutes": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Eta Minutes",
+            "examples": [
+              10
+            ]
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ],
+            "title": "Size",
+            "examples": [
+              "M"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "price_rub",
+          "distance_km",
+          "eta_minutes",
+          "size"
+        ],
+        "title": "OrderQuoteResponse",
+        "description": "Расчёт без создания заказа: цена, расстояние, запасной ETA."
       },
       "OrderResponse": {
         "properties": {
@@ -1682,6 +2285,14 @@
               false
             ]
           },
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
           "expected_at": {
             "anyOf": [
               {
@@ -1713,11 +2324,12 @@
           "dropoff",
           "parcel",
           "recipient",
+          "price_rub",
           "created_at",
           "updated_at"
         ],
         "title": "OrderResponse",
-        "description": "Полная карточка заказа."
+        "description": "Полная карточка заказа. price_rub вычисляется на лету (не хранится)."
       },
       "OrderShortResponse": {
         "properties": {
@@ -1748,6 +2360,14 @@
               "Невский пр., д. 28"
             ]
           },
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -1760,6 +2380,7 @@
           "status",
           "recipient_name",
           "dropoff_text",
+          "price_rub",
           "created_at"
         ],
         "title": "OrderShortResponse",
@@ -1847,16 +2468,32 @@
         "properties": {
           "weight_kg": {
             "type": "number",
-            "exclusiveMinimum": 0.0,
+            "maximum": 30.0,
+            "minimum": 0.1,
             "title": "Weight Kg",
             "examples": [
               2.5
             ]
           },
+          "size": {
+            "type": "string",
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ],
+            "title": "Size",
+            "default": "M",
+            "examples": [
+              "M"
+            ]
+          },
           "length_cm": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 300.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -1870,7 +2507,9 @@
           "width_cm": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 300.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -1884,7 +2523,9 @@
           "height_cm": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 300.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -1909,7 +2550,7 @@
           "weight_kg"
         ],
         "title": "Parcel",
-        "description": "Параметры посылки."
+        "description": "Параметры посылки. Вес — как в мобильной форме: 0,1–30 кг (АК-8)."
       },
       "PartnerBatchCreateRequest": {
         "properties": {
@@ -2167,6 +2808,27 @@
         "title": "PendingCouriersListResponse",
         "description": "Список заявок курьеров на модерации."
       },
+      "QuoteRequest": {
+        "properties": {
+          "pickup": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "dropoff": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "parcel": {
+            "$ref": "#/components/schemas/Parcel"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pickup",
+          "dropoff",
+          "parcel"
+        ],
+        "title": "QuoteRequest",
+        "description": "Расчёт стоимости/ETA без создания заказа (предпросмотр в мобильной форме)."
+      },
       "Recipient": {
         "properties": {
           "name": {
@@ -2212,7 +2874,7 @@
             "type": "string",
             "title": "Refresh Token",
             "examples": [
-              "eyJhbGciOi..."
+              "refresh_token_abc123"
             ]
           }
         },
@@ -2221,7 +2883,7 @@
           "refresh_token"
         ],
         "title": "RefreshRequest",
-        "description": "Обновление access-токена."
+        "description": "Обновление токена."
       },
       "RefuseOrderRequest": {
         "properties": {
@@ -2249,18 +2911,19 @@
             "minLength": 1,
             "title": "Name",
             "examples": [
-              "Иван Иванов"
+              "Иван"
             ]
           },
           "email": {
             "type": "string",
             "title": "Email",
             "examples": [
-              "ivan@example.com"
+              "user@example.com"
             ]
           },
           "phone": {
             "type": "string",
+            "maxLength": 20,
             "title": "Phone",
             "examples": [
               "+79111234567"
@@ -2268,18 +2931,19 @@
           },
           "password": {
             "type": "string",
-            "maxLength": 128,
-            "minLength": 8,
             "title": "Password",
             "examples": [
-              "strong-password"
+              "SuperPassword123"
             ]
           },
           "role": {
-            "$ref": "#/components/schemas/Role",
+            "type": "string",
+            "title": "Role",
             "default": "client",
             "examples": [
-              "client"
+              "client",
+              "courier",
+              "admin"
             ]
           }
         },
@@ -2291,16 +2955,7 @@
           "password"
         ],
         "title": "RegisterRequest",
-        "description": "Регистрация нового пользователя (клиент или курьер)."
-      },
-      "Role": {
-        "type": "string",
-        "enum": [
-          "client",
-          "courier",
-          "admin"
-        ],
-        "title": "Role"
+        "description": "Регистрация нового пользователя."
       },
       "ShiftStatus": {
         "type": "string",
@@ -2345,42 +3000,45 @@
         "properties": {
           "access_token": {
             "type": "string",
-            "title": "Access Token",
-            "examples": [
-              "eyJhbGciOi..."
-            ]
+            "title": "Access Token"
           },
           "refresh_token": {
             "type": "string",
-            "title": "Refresh Token",
-            "examples": [
-              "eyJhbGciOi..."
-            ]
+            "title": "Refresh Token"
           },
           "token_type": {
             "type": "string",
             "title": "Token Type",
-            "default": "bearer",
-            "examples": [
-              "bearer"
-            ]
+            "default": "bearer"
           },
           "expires_in": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Expires In",
-            "default": 900,
+            "description": "Срок жизни access-токена, мс",
             "examples": [
-              900
+              900000
+            ]
+          },
+          "refresh_expires_in": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Refresh Expires In",
+            "description": "Срок жизни refresh-токена, мс",
+            "examples": [
+              2592000000
             ]
           }
         },
         "type": "object",
         "required": [
           "access_token",
-          "refresh_token"
+          "refresh_token",
+          "expires_in",
+          "refresh_expires_in"
         ],
         "title": "TokenResponse",
-        "description": "Пара токенов JWT."
+        "description": "Ответ с токенами.\n\nexpires_in — срок жизни access-токена в МИЛЛИСЕКУНДАХ (ревью: мобильный\nклиент ожидает это поле, чтобы отслеживать протухание и вовремя звать\n/refresh; в мобилках общепринято считать в мс).\nrefresh_expires_in — то же для refresh-токена."
       },
       "UpdateLocationRequest": {
         "properties": {
@@ -2410,6 +3068,68 @@
         ],
         "title": "UpdateLocationRequest",
         "description": "Курьер передаёт свою геопозицию."
+      },
+      "UpdateOrderRequest": {
+        "properties": {
+          "pickup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Address"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dropoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Address"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parcel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Parcel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recipient"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment",
+            "examples": [
+              "Позвонить за час"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "UpdateOrderRequest",
+        "description": "Изменение заказа (PATCH) до статуса «Забран».\n\nМенять можно только содержимое доставки: адреса, посылку, получателя,\nкомментарий. Идентификаторы, статус, источник (клиент/партнёр) — нет:\nсмена состава полей заказа идёт через создание/отмену, а не через PATCH."
       },
       "UpdateOrderStatusRequest": {
         "properties": {
@@ -2496,6 +3216,12 @@
         ],
         "title": "WebhookUpdateRequest",
         "description": "Обновление URL вебхука партнёра."
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
       }
     }
   }

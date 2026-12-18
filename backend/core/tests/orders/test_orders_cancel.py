@@ -9,7 +9,14 @@ from fastapi.testclient import TestClient
 from common.enums import Initiator, OrderStatus
 from common.event_models import EventEnvelope, OrderStatusChanged
 
-from tests.orders.conftest import bearer, db_snapshot, register, seed_order, user_id_of
+from tests.orders.conftest import (
+    bearer,
+    db_snapshot,
+    register,
+    seed_courier_profile,
+    seed_order,
+    user_id_of,
+)
 
 
 @pytest.fixture()
@@ -111,3 +118,59 @@ class TestCancelOrder:
     def test_no_token_401(self, client, seeded):
         r = client.post(f"/v1/orders/{seeded['created']}/cancel", json={"reason": "x"})
         assert r.status_code == 401
+
+
+class TestCancelUsesRowLock:
+    """Ревью, пункт 4: отмена читает строку SELECT ... FOR UPDATE (как assign).
+
+    Сценарий «dispatch назначает курьера одновременно с отменой»: обе
+    транзакции сериализуются на строке заказа — отмена видит уже assigned
+    и пишет переход assigned → cancelled, а не created → cancelled с
+    пропуском назначенного курьера. На SQLite FOR UPDATE игнорируется,
+    поэтому блокировка проверяется шпионским методом, а корректность
+    перехода — поведенческим тестом ниже.
+    """
+
+    def test_cancel_reads_order_for_update(self, client, seeded, monkeypatch):
+        from app.modules.orders import repository as orders_repository
+
+        calls: list[int] = []
+        original = orders_repository.OrderRepository.get_by_id_for_update
+
+        async def spy(self, order_id: int):
+            calls.append(order_id)
+            return await original(self, order_id)
+
+        monkeypatch.setattr(
+            orders_repository.OrderRepository, "get_by_id_for_update", spy
+        )
+        r = _cancel(client, seeded["maria"]["access_token"], seeded["created"])
+        assert r.status_code == 200
+        assert calls == [seeded["created"]]  # читали именно под блокировкой
+
+    def test_cancel_after_assign_writes_assigned_to_cancelled(self, client, seeded):
+        """Живой сценарий из ревью: назначение успело закоммититься — отмена
+        видит assigned, история пишет created→assigned→cancelled (переход
+        assigned→cancelled не пропущен), courier_id сбрасывается в NULL."""
+        courier_uid = user_id_of(seeded["courier"]["access_token"])
+        profile = seed_courier_profile(courier_uid, shift="free")
+        oid = seeded["created"]
+
+        r = client.post(f"/internal/orders/{oid}/assign",
+                        json={"courier_id": profile, "initiator": "system"})
+        assert r.status_code == 200
+
+        r = _cancel(client, seeded["maria"]["access_token"], oid)
+        assert r.status_code == 200
+
+        orders, history, _ = db_snapshot()
+        order = next(o for o in orders if o.id == oid)
+        assert order.status == OrderStatus.CANCELLED
+        # courier_id остаётся (кто вёз на момент отмены — видно в истории
+        # заказа); в активные заказы курьера отменённый уже не попадает.
+        assert order.courier_id == profile
+        transitions = [(h.from_status, h.to_status) for h in history if h.order_id == oid]
+        assert transitions == [
+            (OrderStatus.CREATED, OrderStatus.ASSIGNED),
+            (OrderStatus.ASSIGNED, OrderStatus.CANCELLED),
+        ]

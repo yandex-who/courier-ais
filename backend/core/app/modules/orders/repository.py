@@ -167,6 +167,36 @@ class OrderRepository:
         )
         return list(res.scalars().all())
 
+    async def count_active_by_courier(self, courier_id: int) -> int:
+        """Сколько «рабочих» заказов у курьера (assigned/picked_up/in_transit).
+
+        Тот же набор ACTIVE_COURIER_STATUSES, что и в списке курьера:
+        доставленные и отменённые лимит не занимают. Используется в assign
+        для проверки max_active_orders (защита от гонки с /available).
+        """
+        res = await self.session.execute(
+            select(func.count())
+            .select_from(Order)
+            .where(Order.courier_id == courier_id)
+            .where(Order.status.in_(ACTIVE_COURIER_STATUSES))
+        )
+        return int(res.scalar_one())
+
+    async def active_counts_by_courier(self) -> dict[int, int]:
+        """active_orders для ВСЕХ курьеров одним запросом (GROUP BY).
+
+        Для GET /internal/couriers/available: ключ — core.couriers.id;
+        курьеры без активных заказов в словарь не попадают (нет записей
+        в GROUP BY) — сервис-слой читает их как 0.
+        """
+        res = await self.session.execute(
+            select(Order.courier_id, func.count())
+            .where(Order.courier_id.is_not(None))
+            .where(Order.status.in_(ACTIVE_COURIER_STATUSES))
+            .group_by(Order.courier_id)
+        )
+        return {int(cid): int(cnt) for cid, cnt in res.all()}
+
     # ------------------------------------------------------------------
     # Запись (транзакцию открывает и закрывает service-слой)
     # ------------------------------------------------------------------

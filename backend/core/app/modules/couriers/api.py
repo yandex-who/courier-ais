@@ -1,13 +1,17 @@
 """Слой API модуля couriers: курьеры и смены.
 
-Реальные эндпойнты: GET /v1/couriers/orders (активные заказы курьера),
+Реальные эндпойнты: POST /v1/couriers/shift/start|end (смена: shift_status
+в БД меняется и публикуется courier.shift_changed одной транзакцией),
+GET /v1/couriers/orders (активные заказы курьера),
 GET /v1/couriers/orders/{order_id} (карточка назначенного заказа),
-POST /v1/couriers/orders/{order_id}/refuse (отказ → заказ обратно в «Создан",
+POST /v1/couriers/orders/{order_id}/refuse (отказ → заказ обратно в «Создан»,
 событие order.released) и POST /v1/couriers/orders/{order_id}/status
 («Забран»/«В пути»/«Доставлен» → order.status_changed). Мутации заказа
 выполняет модуль orders (он — единственный, кто меняет заказ, см. README):
 роуты couriers только идентифицируют профиль и делегируют OrderService.
-Остальное — заглушки OpenAPI (смены, геопозиция), помечены «(заглушка)».
+Внутренняя ручка /internal/couriers/available (очередь кандидатов для
+автоназначения dispatch) живёт в couriers/internal_api.py.
+Остальное — заглушки OpenAPI (геопозиция — tracking), помечены «(заглушка)».
 
 Ревью: STUB_COURIER_ID удалён. Идентификация курьера двухступенчатая:
 claim courier_id из JWT (id профиля core.couriers; identity кладёт его при
@@ -96,21 +100,53 @@ def _courier_card(order: Order) -> CourierOrderResponse:
     )
 
 
-# ============== Смены ==============
+# ============== Смены (реальные: shift_status в БД + событие) ==============
 
 @router.post(
     "/shift/start",
     response_model=StartShiftResponse,
     summary="Открыть смену",
-    description="Переводит курьера в статус FREE (на смене, свободен). **(заглушка)**",
+    description="""Курьер выходит на смену: `shift_status` в БД меняется на
+`free`, публикуется `courier.shift_changed` (той же транзакцией). После этого
+курьер виден в `/internal/couriers/available` для автоназначения, пока не
+заполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без
+изменений и без события (идемпотентно).
+
+**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
+или у курьера нет профиля в `core.couriers`.
+""",
+    responses={
+        401: {
+            "description": "Токен не передан или недействителен",
+            "content": {"application/json": {
+                "example": {"detail": "JWT token is required"}}},
+        },
+        403: {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {"application/json": {
+                "example": {"detail": "Courier profile not found"}}},
+        },
+    },
 )
-def start_shift(
+async def start_shift(
     courier=Depends(get_current_courier),
+    db: AsyncSession = Depends(get_db_session),
 ) -> StartShiftResponse:
-    user_id, courier_id = courier
+    """free = «на смене, свободен» — курьер попадает в очередь кандидатов."""
+    _, courier_id = courier
+    if courier_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Courier profile not found",
+        )
+    service = CourierService(db)
+    try:
+        profile = await service.start_shift(courier_id)
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return StartShiftResponse(
-        courier_id=courier_id or user_id,
-        shift_status=ShiftStatus.FREE,
+        courier_id=profile.id,
+        shift_status=profile.shift_status,
         started_at=datetime.now(timezone.utc),
     )
 
@@ -119,15 +155,47 @@ def start_shift(
     "/shift/end",
     response_model=EndShiftResponse,
     summary="Закрыть смену",
-    description="Переводит курьера в статус OFF (вне смены). **(заглушка)**",
+    description="""Курьер уходит со смены: `shift_status` в БД меняется на
+`off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение
+перестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`
+его не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в
+статусе `off` — 200 без изменений и без события.
+
+**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
+или у курьера нет профиля в `core.couriers`.
+""",
+    responses={
+        401: {
+            "description": "Токен не передан или недействителен",
+            "content": {"application/json": {
+                "example": {"detail": "JWT token is required"}}},
+        },
+        403: {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {"application/json": {
+                "example": {"detail": "Courier profile not found"}}},
+        },
+    },
 )
-def end_shift(
+async def end_shift(
     courier=Depends(get_current_courier),
+    db: AsyncSession = Depends(get_db_session),
 ) -> EndShiftResponse:
-    user_id, courier_id = courier
+    """off — вне смены: новые назначения исключаются, текущие остаются."""
+    _, courier_id = courier
+    if courier_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Courier profile not found",
+        )
+    service = CourierService(db)
+    try:
+        profile = await service.end_shift(courier_id)
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return EndShiftResponse(
-        courier_id=courier_id or user_id,
-        shift_status=ShiftStatus.OFF,
+        courier_id=profile.id,
+        shift_status=profile.shift_status,
         ended_at=datetime.now(timezone.utc),
     )
 

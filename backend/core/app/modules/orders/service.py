@@ -36,7 +36,7 @@ Initiator в журнале/событиях:
 """
 from __future__ import annotations
 
-from common.enums import Initiator, OrderStatus, Role
+from common.enums import Initiator, OrderStatus, Role, ShiftStatus
 from common.event_models import OrderAssigned, OrderCreated, OrderReleased, OrderStatusChanged, EventEnvelope
 from common.outbox import write_event
 
@@ -64,6 +64,15 @@ _EDIT_ROLES = (Role.CLIENT.value, Role.ADMIN.value)
 
 class OrderNotFoundError(Exception):
     """Заказ не найден или вызывающий не является его участником (→ 404)."""
+
+
+class CourierNotFoundError(Exception):
+    """Курьера с таким courier_id нет в core.couriers (→ 404 для dispatch).
+
+    Важная разница с FK-violation: несуществующий courier_id в Postgres без
+    этой проверки дал бы 500 → dispatch ушёл бы в бесконечные ретраи. 404
+    dispatch трактует как NOT_FOUND и просто пропускает попытку.
+    """
 
 
 class AccessDeniedError(Exception):
@@ -243,10 +252,14 @@ class OrderService:
         """Изменение содержимого заказа (PATCH) до статуса «Забран».
 
         Кто может: клиент-владелец и админ; после «Забран» — 409 (посылка
-        уже у курьера). Событие не публикуем: контракта order.updated нет,
-        придумывать изменения контракта без PR в common нельзя.
+        уже у курьера). Строка читается SELECT ... FOR UPDATE: правка адреса
+        не может пересечься с параллельным назначением (assign держит ту же
+        блокировку) — PATCH и отмена видят уже актуальный статус, а не
+        прочитанный до чужого коммита. Событие не публикуем: контракта
+        order.updated нет, придумывать изменения контракта без PR в common
+        нельзя.
         """
-        order = await self.orders.get_by_id(order_id)
+        order = await self.orders.get_by_id_for_update(order_id)
         if order is None:
             raise OrderNotFoundError
         self._check_edit_access(order, user_id, role)
@@ -276,13 +289,21 @@ class OrderService:
         self, order_id: int, user_id: int, role: str, reason: str
     ) -> Order:
         """Отмена с обязательной причиной: клиент — свой заказ до «Забран»,
-        админ — любой, кроме «Доставлен». История + order.status_changed — одной транзакцией."""
+        админ — любой, кроме «Доставлен». История + order.status_changed — одной транзакцией.
+
+        Строка блокируется SELECT ... FOR UPDATE (как в assign): сценарий
+        «dispatch назначает курьера одновременно с отменой» — обе транзакции
+        сериализуются на строке заказа, отмена видит уже `assigned` и пишет
+        в историю переход assigned → cancelled, а не created → cancelled,
+        пропуская назначенного курьера. Право на отмену при этом не меняется
+        (до «Забран» — можно).
+        """
         if role == Role.COURIER.value:
             # Курьер заказы не отменяет (статус-машина запрещает, но для
             # ясности ответа режем сразу 403, не 409).
             raise AccessDeniedError("Courier role required to cancel orders")
 
-        order = await self.orders.get_by_id(order_id)
+        order = await self.orders.get_by_id_for_update(order_id)
         if order is None:
             raise OrderNotFoundError
         if role == Role.CLIENT.value and order.client_id != user_id:
@@ -336,8 +357,24 @@ class OrderService:
     ) -> Order:
         """POST /internal/orders/{id}/assign: created → assigned + courier_id.
 
-        Строка блокируется SELECT ... FOR UPDATE: два параллельных assign
-        дадут ровно один 200, второй увидит не-created и получит 409 (НЭ7).
+        Обе строки — заказа и профиля курьера — блокируются SELECT ... FOR
+        UPDATE: два параллельных assign дадут ровно один 200, второй увидит
+        не-created и получит 409 (НЭ7); проверка смены/лимита не гоняется
+        с параллельным назначением того же курьера (защита от гонки
+        «между /available и /assign курьер ушёл со смены / набрал лимит»).
+
+        Валидации ДО каких-либо записей — отказ не оставляет ни изменения
+        заказа, ни status_history, ни outbox_events (всё до мутации):
+        1. заказ существует и в статусе created — иначе 404/409;
+        2. initiator=system не назначает is_test и auto_assign_disabled
+           (НЭ8/ФТ-44) — 409 order_not_assignable; admin (ручное
+           переназначение) может назначать и их;
+        3. курьер существует — иначе 404 (CourierNotFoundError), а не 500
+           от FK-violation: dispatch по 404 не уходит в ретраи;
+        4. курьер на смене (shift_status != off) и не превышен лимит
+           активных заказов (assigned/picked_up/in_transit <
+           max_active_orders) — иначе 409 с телом контракта.
+
         Назначение, запись журнала и order.assigned — одной транзакцией.
         """
         order = await self.orders.get_by_id_for_update(order_id)
@@ -352,12 +389,49 @@ class OrderService:
                 reason="Order is not in 'created' status",
             )
 
+        if initiator == Initiator.SYSTEM and (
+            order.is_test or order.auto_assign_disabled
+        ):
+            # НЭ8/ФТ-44: тестовые заказы и «после ручного переназначения»
+            # в автоназначение не попадают (dispatch фильтрует их и в
+            # pending, здесь — вторая линия защиты).
+            raise StatusConflictError(
+                code="order_not_assignable",
+                current_status=order.status,
+                reason="Order is not auto-assignable (is_test or auto_assign_disabled)",
+            )
+
+        courier = await self.couriers.get_profile_by_id_for_update(courier_id)
+        if courier is None:
+            # Без проверки Postgres дал бы FK violation → 500, а dispatch
+            # по 5xx уходит в GatewayUnavailable и бесконечные ретраи.
+            raise CourierNotFoundError
+
+        if courier.shift_status == ShiftStatus.OFF:
+            raise StatusConflictError(
+                code="courier_off_shift",
+                current_status=order.status,
+                reason="Courier is off shift",
+            )
+
+        active_orders = await self.orders.count_active_by_courier(courier_id)
+        if active_orders >= courier.max_active_orders:
+            raise StatusConflictError(
+                code="courier_limit_reached",
+                current_status=order.status,
+                reason=(
+                    f"Courier already has {active_orders} active orders "
+                    f"(max {courier.max_active_orders})"
+                ),
+            )
+
         old_status = order.status
         order.status = transition(old_status, OrderStatus.ASSIGNED, initiator)
         order.courier_id = courier_id
         # users.id назначенного курьера для order.assigned / OrderSnapshot (notify):
         # courier_id в событии — couriers.id, courier_user_id — users.id.
-        courier_user_id = await self._courier_user_id(courier_id)
+        # Профиль уже загружен (валидация) — второй SELECT не нужен.
+        courier_user_id = courier.user_id
 
         self.orders.add_history(
             StatusHistory(

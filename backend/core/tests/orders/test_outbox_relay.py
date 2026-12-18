@@ -7,6 +7,8 @@ Broker — подменный (FakePublisher): тесты проверяют с�
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from sqlalchemy import delete
 
@@ -119,3 +121,30 @@ class TestOutboxRelay:
     async def test_empty_outbox_zero(self):
         relay = OutboxRelay(AsyncSessionLocal, models.OutboxEvent, FakePublisher())
         assert await relay.run_once() == 0
+
+
+class TestRunForeverPropagation:
+    """Ревью, пункт 5: ошибка брокера выходит из run_forever наружу —
+    именно её ждёт внешний reconnect-цикл в _run_outbox_relay (main.py):
+    лог, пауза 5 с, пересоздание подключения и publisher. Раньше ошибка
+    глоталась внутри релея (log + sleep 2) и reconnect не срабатывал.
+    """
+
+    async def test_broker_failure_escapes_run_forever(self):
+        """Канал умер: ConnectionError пробрасывается наружу, строки
+        остаются непомеченными — уйдут после переподключения."""
+        await _seed_events("order.created")
+
+        relay = OutboxRelay(AsyncSessionLocal, models.OutboxEvent, FakePublisher(fail=True))
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(relay.run_forever(), timeout=2)
+
+        rows = await _outbox_rows()
+        assert all(row.published_at is None for row in rows)
+
+    async def test_empty_outbox_keeps_looping_without_error(self):
+        """Пустой outbox — штатный режим: цикл живёт (спит interval),
+        исключений наружу не летит — reconnect не дёргается зря."""
+        relay = OutboxRelay(AsyncSessionLocal, models.OutboxEvent, FakePublisher())
+        with pytest.raises(asyncio.TimeoutError):  # прервали по таймауту, не ошибкой
+            await asyncio.wait_for(relay.run_forever(interval=0.01), timeout=0.05)

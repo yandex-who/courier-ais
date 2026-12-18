@@ -129,6 +129,100 @@ class TestAssign:
         assert r.status_code == 422
 
 
+class TestAssignValidations:
+    """Ревью, пункт 3: assign валидирует курьера и состояние заказа.
+
+    404 вместо 500 (FK violation), 409 при off-смене/лимите, НЭ8/ФТ-44 для
+    initiator=system; отказ не оставляет НИ ОДНОЙ записи (всё до мутации).
+    """
+
+    def _no_side_effects(self, oid: int) -> None:
+        """Заказ не тронут: статус/курьер прежние, истории и событий нет."""
+        orders, history, outbox = db_snapshot()
+        order = next(o for o in orders if o.id == oid)
+        assert order.status == OrderStatus.CREATED
+        assert order.courier_id is None
+        assert [h for h in history if h.order_id == oid] == []
+        assert list(outbox) == []
+
+    def test_missing_courier_404_not_500(self, client, seeded):
+        """FK violation дал бы 500 → GatewayUnavailable → бесконечные ретраи.
+        404 NOT_FOUND: dispatch пропускает попытку, обработка не падает."""
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = _assign(client, oid, 999999)
+        assert r.status_code == 404
+        assert r.json()["detail"] == "Courier not found"
+        self._no_side_effects(oid)
+
+    def test_off_shift_courier_409(self, client, seeded):
+        """Гонка «курьер ушёл со смены между /available и /assign»: ядро
+        проверяет shift_status под блокировкой профиля — 409."""
+        sidor = register(client, "Сидор", "sidor@example.com", "+79117777004", "courier")
+        sidor_profile = seed_courier_profile(user_id_of(sidor["access_token"]), shift="off")
+
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = _assign(client, oid, sidor_profile)
+        assert r.status_code == 409
+        body = r.json()
+        assert body["code"] == "courier_off_shift"
+        assert body["current_status"] == "created"
+        assert body["reason"] == "Courier is off shift"
+        self._no_side_effects(oid)
+
+    def test_courier_limit_reached_409(self, client, seeded):
+        """Гонка «курьер набрал лимит между /available и /assign»: 409."""
+        gosha = register(client, "Гоша", "gosha@example.com", "+79117777005", "courier")
+        gosha_profile = seed_courier_profile(user_id_of(gosha["access_token"]),
+                                              shift="free", max_active=1)
+        seed_order(client_id=seeded["maria_uid"],
+                   courier_id=gosha_profile, status="assigned")  # лимит 1/1 полон
+
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = _assign(client, oid, gosha_profile)
+        assert r.status_code == 409
+        body = r.json()
+        assert body["code"] == "courier_limit_reached"
+        assert body["current_status"] == "created"
+        assert "1 active orders (max 1)" in body["reason"]
+        self._no_side_effects(oid)
+
+    @pytest.mark.parametrize("flag", ["is_test", "auto_assign_disabled"])
+    def test_system_rejected_for_test_and_disabled(self, client, seeded, flag):
+        """НЭ8/ФТ-44: is_test и auto_assign_disabled не попадают в
+        автоназначение (system) — вторая линия защиты после фильтра pending."""
+        oid = seed_order(client_id=seeded["maria_uid"], status="created", **{flag: True})
+        r = _assign(client, oid, seeded["ivan_profile"])
+        assert r.status_code == 409
+        body = r.json()
+        assert body["code"] == "order_not_assignable"
+        assert body["reason"] == "Order is not auto-assignable (is_test or auto_assign_disabled)"
+        self._no_side_effects(oid)
+
+    @pytest.mark.parametrize("flag", ["is_test", "auto_assign_disabled"])
+    def test_admin_still_assigns_test_and_disabled(self, client, seeded, flag):
+        """Ручное переназначение админом — можно и для таких заказов
+        (ограничение только на автоназначение)."""
+        oid = seed_order(client_id=seeded["maria_uid"], status="created", **{flag: True})
+        r = _assign(client, oid, seeded["ivan_profile"], initiator="admin")
+        assert r.status_code == 200
+        orders, _, outbox = db_snapshot()
+        order = next(o for o in orders if o.id == oid)
+        assert order.status == OrderStatus.ASSIGNED
+        assert len([row for row in outbox if row.event_type == "order.assigned"]) == 1
+
+    def test_assign_below_limit_still_ok(self, client, seeded):
+        """Валидации не мешают штатному назначению: курьер на смене,
+        один активный заказ при лимите 10 — второй назначается."""
+        seed_order(client_id=seeded["maria_uid"],
+                   courier_id=seeded["ivan_profile"], status="assigned")
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = _assign(client, oid, seeded["ivan_profile"])
+        assert r.status_code == 200
+        orders, _, _ = db_snapshot()
+        order = next(o for o in orders if o.id == oid)
+        assert order.courier_id == seeded["ivan_profile"]
+
+
 class TestPending:
     def test_only_created_non_test_auto(self, client, seeded):
         uid = seeded["maria_uid"]

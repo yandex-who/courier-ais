@@ -1,9 +1,14 @@
-"""Юнит-тесты common.outbox: mixin таблицы outbox_events.
+"""Юнит-тесты common.outbox: mixin таблицы outbox_events и run_forever.
 
 Mixin описывает единый набор колонок outbox-паттерна для всех сервисов.
 Здесь проверяем сам контракт колонок: имена, nullability, defaults —
 таблица собирается декларативно в один Registry с Base сервиса.
+
+run_forever (ревью): исключения из run_once ВЫХОДЯТ наружу — их ловит
+reconnect-цикл сервиса-продьюсера и пересоздаёт подключение (раньше
+ошибки глотались внутри цикла, и релей вечно висел на мёртвом канале).
 """
+import asyncio
 import uuid
 from datetime import datetime
 
@@ -13,7 +18,7 @@ sqlalchemy = pytest.importorskip("sqlalchemy")
 
 from sqlalchemy.orm import DeclarativeBase  # noqa: E402
 
-from common.outbox import OutboxEventMixin  # noqa: E402
+from common.outbox import OutboxEventMixin, OutboxRelay  # noqa: E402
 
 
 class _Base(DeclarativeBase):
@@ -98,3 +103,33 @@ class TestDatetimeUtc:
         # Смоук datetime-модуля под серверный default.
         now = datetime.now()
         assert now.tzinfo is None
+
+
+class TestRunForeverPropagation:
+    """Ревью: исключения выходят из run_forever (БД не нужна — run_once
+    подменён), чтобы reconnect-цикл продьюсера пересоздал подключение."""
+
+    @pytest.mark.asyncio
+    async def test_error_propagates_to_caller(self):
+        relay = OutboxRelay(session_factory=None, outbox_model=None, publisher=None)
+
+        async def broken():
+            raise ConnectionError("broker dead")
+
+        relay.run_once = broken  # type: ignore[method-assign]
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(relay.run_forever(), timeout=1)
+
+    @pytest.mark.asyncio
+    async def test_empty_pass_keeps_looping(self):
+        relay = OutboxRelay(session_factory=None, outbox_model=None, publisher=None)
+        calls = []
+
+        async def zero():
+            calls.append(1)
+            return 0
+
+        relay.run_once = zero  # type: ignore[method-assign]
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(relay.run_forever(interval=0.01), timeout=0.05)
+        assert len(calls) >= 2  # цикл живёт: пусто → спим → снова

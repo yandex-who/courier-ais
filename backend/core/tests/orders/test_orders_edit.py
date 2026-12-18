@@ -120,3 +120,35 @@ class TestPatchOrder:
                      headers=bearer(seeded["maria"]["access_token"]))
         _, _, outbox = db_snapshot()
         assert outbox == []
+
+
+class TestPatchUsesRowLock:
+    """Ревью, пункт 4: PATCH читает строку SELECT ... FOR UPDATE (как assign).
+
+    Сценарий «dispatch назначает курьера одновременно с правкой адреса»:
+    транзакции сериализуются на строке заказа — PATCH видит уже
+    актуальный статус (assigned после назначения), а не прочитанный до
+    чужого коммита created. На SQLite FOR UPDATE игнорируется, поэтому
+    блокировка проверяется шпионским методом.
+    """
+
+    def test_patch_reads_order_for_update(self, client, seeded, monkeypatch):
+        from app.modules.orders import repository as orders_repository
+
+        calls: list[int] = []
+        original = orders_repository.OrderRepository.get_by_id_for_update
+
+        async def spy(self, order_id: int):
+            calls.append(order_id)
+            return await original(self, order_id)
+
+        monkeypatch.setattr(
+            orders_repository.OrderRepository, "get_by_id_for_update", spy
+        )
+        r = client.patch(
+            f"/v1/orders/{seeded['editable']}",
+            json={"comment": "правка под блокировкой"},
+            headers=bearer(seeded["maria"]["access_token"]),
+        )
+        assert r.status_code == 200
+        assert calls == [seeded["editable"]]  # читали именно под блокировкой

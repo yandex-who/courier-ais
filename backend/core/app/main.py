@@ -30,6 +30,7 @@ from app.config import RABBITMQ_URL, validate_config
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.internal_api import router as identity_internal_router
 from app.modules.couriers.api import router as couriers_router
+from app.modules.couriers.internal_api import router as couriers_internal_router
 from app.modules.orders.api import router as orders_router
 from app.modules.orders.internal_api import router as orders_internal_router
 from app.modules.partners.api import router as partners_router
@@ -54,6 +55,9 @@ async def _run_outbox_relay() -> None:
     connect_robust сам восстанавливает связь после разрыва; если брокер
     недоступен при старте — цикл ниже переподключается каждые 5 секунд,
     пока не поднимется (события в это время ждут в таблице outbox_events).
+    Ошибки из OutboxRelay.run_forever (умерший канал/брокер) пробрасываются
+    сюда же (ревью: раньше они глотались внутри релея и reconnect-цикл
+    не срабатывал) — лог, пауза и ПОЛНОЕ пересоздание подключения с publisher.
     """
     from app.db.models import OutboxEvent
     from app.db.session import AsyncSessionLocal
@@ -97,22 +101,26 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Курьерская АИС: Ядро",
-    version="0.5.0",
+    version="0.6.0",
     description=(
         "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, "
         "администрирование, отчётность.\n\n"
-        "Реальная логика (v0.5):\n"
+        "Реальная логика (v0.6):\n"
         "- identity: register/login/refresh/logout/me;\n"
         "- orders: создание (заказ + история + order.created одной транзакцией), "
         "карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт "
         "стоимости/ETA (/quote);\n"
         "- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, "
         "отказ курьера (order.released); события публикует OutboxRelay;\n"
-        "- внутренние ручки для dispatch/tracking/notify: assign (200/409, FOR UPDATE), "
-        "pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n"
-        "- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id "
-        "в order.released — для notify.\n\n"
-        "Заглушки (помечены «(заглушка)»): смены курьера, геопозиция (tracking), "
+        "- смены курьеров: POST /v1/couriers/shift/start|end меняют shift_status "
+        "в БД и публикуют courier.shift_changed;\n"
+        "- внутренние ручки для dispatch/tracking/notify: couriers/available "
+        "(кандидаты автоназначения), assign с валидацией курьера и заказа "
+        "(200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, "
+        "users/{id}/contacts — скрыты из OpenAPI;\n"
+        "- courier_user_id (users.id) во всех событиях с курьером и "
+        "previous_courier_user_id в order.released — для notify.\n\n"
+        "Заглушки (помечены «(заглушка)»): геопозиция (tracking), "
         "модули partners/admin/reports."
     ),
     lifespan=lifespan,
@@ -131,6 +139,7 @@ app.add_middleware(
 app.include_router(identity_router)
 app.include_router(identity_internal_router)  # /internal/users/{id}/contacts — скрыт из OpenAPI
 app.include_router(couriers_router)
+app.include_router(couriers_internal_router)  # /internal/couriers/available — скрыт из OpenAPI
 app.include_router(orders_router)
 app.include_router(orders_internal_router)   # /internal/* — скрыт из OpenAPI
 app.include_router(partners_router)

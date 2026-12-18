@@ -34,6 +34,7 @@ from app.modules.orders.schemas import (
     ParticipantResponse,
 )
 from app.modules.orders.service import (
+    CourierNotFoundError,
     OrderNotFoundError,
     OrderService,
     StatusConflictError,
@@ -62,6 +63,13 @@ def _not_found() -> HTTPException:
     )
 
 
+def _courier_not_found() -> HTTPException:
+    """404 для несуществующего курьера (FK violation был бы 500 и ретраи)."""
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Courier not found"
+    )
+
+
 @router.post(
     "/orders/{order_id}/assign",
     response_model=AssignOrderResponse,
@@ -72,11 +80,16 @@ async def assign_order(
     req: AssignOrderRequest,
     db: AsyncSession = Depends(get_db_session),
 ) -> AssignOrderResponse:
-    """created → assigned: блокировка строки, 200/409/404, событие order.assigned.
+    """created → assigned: блокировка строки и профиля курьера, валидации
+    (курьер существует/на смене/лимит не полон, для system — не is_test и
+    не auto_assign_disabled), 200/409/404, событие order.assigned.
 
     Тело: {"courier_id": 7, "initiator": "system"|"admin"}. initiator=system —
     автоназначение dispatch, admin — ручное переназначение (модуль admin, блок 4);
     остальных инициаторов internal-вызовы не шлют — режем 422 на схеме.
+
+    Коды ответа — как их трактует dispatch (gateways.AssignResult):
+    200 OK | 409 CONFLICT (не ретраится) | 404 NOT_FOUND | прочие 4xx REJECTED.
     """
     if req.initiator not in (Initiator.SYSTEM, Initiator.ADMIN):
         raise HTTPException(
@@ -88,6 +101,9 @@ async def assign_order(
         order = await service.assign_order(order_id, req.courier_id, req.initiator)
     except OrderNotFoundError:
         raise _not_found()
+    except CourierNotFoundError:
+        # Курьера нет — 404 с понятным detail (не 500 от FK violation).
+        raise _courier_not_found()
     except StatusConflictError as e:
         return _conflict(e)  # type: ignore[return-value]
     return AssignOrderResponse(order_id=order.id, status=order.status)
