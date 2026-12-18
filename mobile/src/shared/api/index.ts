@@ -21,4 +21,10 @@ export const api = {
 
   // --- курьер ---
   courierOrders: () => request<Schemas["CourierOrdersListResponse"]>("GET", "/v1/couriers/orders"),
+  startShift: () => request<Schemas["StartShiftResponse"]>("POST", "/v1/couriers/shift/start"),
+  endShift: () => request<Schemas["EndShiftResponse"]>("POST", "/v1/couriers/shift/end"),
+  updateOrderStatus: (id: number, target_status: Schemas["OrderStatus"]) =>
+    request<Schemas["CourierOrderResponse"]>("POST", `/v1/couriers/orders/${id}/status`, { body: { target_status } }),
+  refuseOrder: (id: number, reason: string) =>
+    request<Schemas["CourierOrderResponse"]>("POST", `/v1/couriers/orders/${id}/refuse`, { body: { reason } }),
 };

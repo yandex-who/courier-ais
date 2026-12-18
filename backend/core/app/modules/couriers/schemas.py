@@ -14,6 +14,21 @@ from pydantic import BaseModel, Field, field_validator
 from common.enums import OrderStatus, ShiftStatus
 
 
+class AvailableCourierResponse(BaseModel):
+    """GET /internal/couriers/available — один кандидат автоназначения.
+
+    Контракт dispatch (assignment/gateways.CoreCourier): courier_id —
+    core.couriers.id (не users.id!); shift_status — free/busy (off не
+    возвращается вовсе); active_orders — заказы в assigned/picked_up/
+    in_transit; строка попадает в ответ только при active_orders <
+    max_active_orders.
+    """
+    courier_id: int = Field(..., examples=[7])
+    shift_status: ShiftStatus = Field(..., examples=[ShiftStatus.FREE])
+    active_orders: int = Field(..., ge=0, examples=[1])
+    max_active_orders: int = Field(..., ge=1, examples=[3])
+
+
 class StartShiftResponse(BaseModel):
     """Ответ на запуск смены."""
     courier_id: int = Field(..., examples=[12])

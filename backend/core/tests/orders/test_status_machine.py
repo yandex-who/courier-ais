@@ -17,9 +17,11 @@ from app.modules.orders.status_machine import (
     (OrderStatus.ASSIGNED,   OrderStatus.PICKED_UP,  Initiator.COURIER),
     (OrderStatus.PICKED_UP,  OrderStatus.IN_TRANSIT, Initiator.COURIER),
     (OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED,  Initiator.COURIER),
-    # Снятие курьера / отказ курьера: Назначен → Создан (только system/admin)
+    # Снятие курьера / отказ курьера: Назначен → Создан
+    # (отказ курьера — courier, снятие — system/admin)
     (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.SYSTEM),
     (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.ADMIN),
+    (OrderStatus.ASSIGNED,   OrderStatus.CREATED,    Initiator.COURIER),
     # Отмена клиентом — до «Забран»
     (OrderStatus.CREATED,    OrderStatus.CANCELLED,  Initiator.CLIENT),
     (OrderStatus.ASSIGNED,   OrderStatus.CANCELLED,  Initiator.CLIENT),

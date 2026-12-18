@@ -27,8 +27,10 @@ class OrderSnapshot(BaseModel):
     partner_id: int | None = None
     external_id: str | None = None  # внешний номер заказа партнёра
     courier_id: int | None = None
-    # core.users.id назначенного курьера. Нужен уведомлениям: courier_id — это
-    # core.couriers.id, и использовать его как users.id нельзя. Заполняет core.
+    # users.id курьера, соответствующего courier_id (обратный маппинг делает
+    # producer — core). Для notify: курьерские push/e-mail создаются по этому
+    # полю, НЕ по courier_id (это couriers.id). None — курьер не назначен
+    # или профиль не найден: тогда курьерские уведомления не создаются, ошибок нет.
     courier_user_id: int | None = None
     pickup: Address
     dropoff: Address
@@ -59,7 +61,8 @@ class OrderReleased(EventPayload):
     event_type: ClassVar[str] = "order.released"
     order: OrderSnapshot
     previous_courier_id: int
-    # core.users.id снятого курьера (см. courier_user_id в OrderSnapshot).
+    # users.id снимаемого курьера (снимаемого couriers.id — previous_courier_id).
+    # Для notify, как courier_user_id: None — профиль не найден, уведомление не создаётся.
     previous_courier_user_id: int | None = None
     initiator: Initiator
     reason: str | None = None

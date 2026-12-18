@@ -1,13 +1,15 @@
 """Слой данных: доступ к схеме БД `core` (и только к ней).
 
-Реальный запрос для маппинга «JWT users.id → профиль core.couriers.id»:
-orders.courier_id ссылается на профили, а в токене курьера лежит users.id.
+Реальные запросы для маппинга «JWT users.id → профиль core.couriers.id»
+(orders.courier_id ссылается на профили, а в токене курьера лежит users.id)
+и для очереди кандидатов автоназначения (GET /internal/couriers/available).
 """
 from __future__ import annotations
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.enums import ShiftStatus
 from app.db.models import Courier
 
 
@@ -31,3 +33,37 @@ class CourierRepository:
             select(Courier.id).where(Courier.user_id == user_id)
         )
         return res.scalar_one_or_none()
+
+    async def get_profile_by_id(self, courier_id: int) -> Courier | None:
+        """Профиль по couriers.id — обратный маппинг для событий (notify):
+        courier_user_id в OrderSnapshot и previous_courier_user_id в
+        order.released берутся из couriers.user_id, а не из couriers.id."""
+        return await self.session.get(Courier, courier_id)
+
+    async def get_profile_by_id_for_update(self, courier_id: int) -> Courier | None:
+        """Профиль по couriers.id с блокировкой строки (SELECT ... FOR UPDATE).
+
+        Для assign: проверка смены/лимита под блокировкой — защита от гонки
+        «между /available и /assign курьер ушёл со смены / набрал лимит».
+        Для смен (shift/start|end): два параллельных запроса курьера не
+        разъезжаются. На SQLite (тесты) FOR UPDATE молча игнорируется —
+        целостность до последней инстанции держит Postgres.
+        """
+        res = await self.session.execute(
+            select(Courier).where(Courier.id == courier_id).with_for_update()
+        )
+        return res.scalar_one_or_none()
+
+    async def list_on_shift(self) -> list[Courier]:
+        """Профили курьеров НА СМЕНЕ (shift_status != off), по возрастанию id.
+
+        «busy» тоже на смене: фильтр по лимиту активных заказов накладывает
+        сервис-слой (данные об orders — у модуля orders). off — исключается
+        сразу: вне смены автоназначение курьера не рассматривает.
+        """
+        res = await self.session.execute(
+            select(Courier)
+            .where(Courier.shift_status != ShiftStatus.OFF)
+            .order_by(Courier.id)
+        )
+        return list(res.scalars().all())
