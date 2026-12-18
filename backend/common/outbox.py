@@ -76,13 +76,21 @@ class OutboxRelay:
             return len(rows)
 
     async def run_forever(self, interval: float = 0.5) -> None:
+        """Публиковать пока живёт задача; исключения ВЫХОДЯТ наружу.
+
+        Ревью: раньше ошибки глотались в этом цикле (log + sleep 2) —
+        внешний reconnect-цикл (см. core/app/main.py::_run_outbox_relay)
+        никогда не получал управление, и при умершем без восстановления
+        канале/соединении релей вечно логировал «outbox relay error» и не
+        пересоздавал подключение. Теперь ошибка брокера пробрасывается
+        наверх: внешний цикл логирует, спит и пересоздаёт publisher с
+        каналом. Строки outbox при этом не теряются: неопубликованное
+        остаётся с published_at = NULL и уйдёт после переподключения
+        (дубликаты отсекаются потребителями по event_id).
+        """
         while True:
-            try:
-                if await self.run_once() == 0:
-                    await asyncio.sleep(interval)
-            except Exception:
-                log.exception("outbox relay error")
-                await asyncio.sleep(2)
+            if await self.run_once() == 0:
+                await asyncio.sleep(interval)
 
 
 class ProcessedEventMixin:

@@ -1,4 +1,14 @@
-"""Слой логики: правила предметной области. Данные берёт только через repository.py.
+"""Слой логики модуля orders: правила предметной области.
+Данные берёт только через repository.py.
+
+Модуль orders — единственный, кто меняет заказ (см. README core):
+создание, изменение, отмена, назначение (assign), снятие/отказ (release),
+перевод статусов курьером. Любая мутация проходит статус-машину
+(status_machine.py) и фиксируется ОДНОЙ транзакцией вместе с записью в журнал
+status_history и событием в outbox (common.outbox.write_event): все операции
+выполняются в одной сессии и коммитятся одним session.commit() — откат
+(исключение до коммита, сессия закрывается в get_db_session без сохранения)
+не оставляет полузаписей, а событие не уходит без изменения.
 
 Правила доступа к карточке заказа («участники»):
 
@@ -12,33 +22,111 @@
 - 401 — токен не передан / невалиден / истёк (проверка в api-слое);
 - 403 — роль не допущена к эндпойнту вообще, либо у курьера нет профиля
   в core.couriers (неучтённый курьер);
-- 404 — заказ не существует ИЛИ существует, но вызывающий не его участник.
+- 404 — заказ не существует ИЛИ существует, но вызывающий не его участник;
+- 409 — недопустимый переход статуса или изменение недоступного заказа.
 
 Партнёры (role отсутствует в JWT — они ходят с api-key) читают свои заказы
-через модуль partners, в этот эндпойнт не входят.
+через модуль partners, в эти эндпойнты не входят.
+
+Initiator в журнале/событиях:
+- клиент/курьер/админ — люди: initiator_id = их users.id из JWT;
+- system — служебные переходы (assign от dispatch): initiator_id не
+  заполняется;
+- отказ курьера (release_order) — initiator=courier, initiator_id = users.id
+  отказавшегося курьера; notify по initiator != courier отличает отказ от
+  снятия админом/системой и не шлёт курьеру уведомление о снятии с него самого.
 """
 from __future__ import annotations
 
-from common.enums import Role
-from app.db.models import Order
+from common.enums import Initiator, OrderStatus, Role, ShiftStatus
+from common.event_models import OrderAssigned, OrderCreated, OrderReleased, OrderStatusChanged, EventEnvelope
+from common.outbox import write_event
+
+from app.db.models import Order, OutboxEvent, StatusHistory
 from app.modules.couriers.repository import CourierRepository
-from app.modules.orders.repository import OrderRepository
+from app.modules.orders.pricing import calculate_price
+from app.modules.orders.repository import (
+    ACTIVE_CLIENT_STATUSES,
+    EDITABLE_STATUSES,
+    HISTORY_CLIENT_STATUSES,
+    OrderRepository,
+)
+from app.modules.orders.snapshot import build_order_snapshot
+from app.modules.orders.schemas import (
+    CreateOrderRequest,
+    ParticipantResponse,
+    QuoteRequest,
+    UpdateOrderRequest,
+)
+from app.modules.orders.status_machine import TransitionError, transition
+
+# Роли, которым разрешено менять содержимое заказа до «Забран».
+_EDIT_ROLES = (Role.CLIENT.value, Role.ADMIN.value)
 
 
 class OrderNotFoundError(Exception):
     """Заказ не найден или вызывающий не является его участником (→ 404)."""
 
 
+class CourierNotFoundError(Exception):
+    """Курьера с таким courier_id нет в core.couriers (→ 404 для dispatch).
+
+    Важная разница с FK-violation: несуществующий courier_id в Postgres без
+    этой проверки дал бы 500 → dispatch ушёл бы в бесконечные ретраи. 404
+    dispatch трактует как NOT_FOUND и просто пропускает попытку.
+    """
+
+
 class AccessDeniedError(Exception):
-    """Роль/профиль не позволяют читать заказ этим эндпойнтом (→ 403)."""
+    """Роль/профиль не позволяют читать/менять заказ этим эндпойнтом (→ 403)."""
+
+
+class StatusConflictError(Exception):
+    """Конфликт статуса: заказ уже не в том статусе или переход запрещён (→ 409).
+
+    Тело ошибки — контракт из соглашения internal-api: {code, current_status, reason}.
+    """
+
+    def __init__(self, code: str, current_status: OrderStatus, reason: str) -> None:
+        super().__init__(reason)
+        self.code = code
+        self.current_status = current_status
+        self.reason = reason
 
 
 class OrderService:
-    """Чтение заказов с проверкой доступа по роли из JWT."""
+    """Жизненный цикл заказа: создание, списки, изменение, отмена,
+    назначение/снятие, статусы курьером, проверка участника."""
 
     def __init__(self, session) -> None:
+        self.session = session
         self.orders = OrderRepository(session)
         self.couriers = CourierRepository(session)
+
+    async def _flush_and_refresh(self, order: Order) -> None:
+        """Прогнать изменения UPDATE-ом и перечитать серверные значения
+        (updated_at проставляется onupdate=func.now() в момент UPDATE).
+        Без перечитывания атрибут протухает после коммита, и сборка
+        ответа упадёт на ленивом SELECT в async-сессии.
+        Вызывается до session.commit()."""
+        await self.session.flush()
+        await self.session.refresh(order)
+
+    async def _courier_user_id(self, courier_id: int | None) -> int | None:
+        """users.id курьера по couriers.id — обратный маппинг для notify.
+
+        courier_user_id в событиях обязан быть users.id (courier_id в БД —
+        couriers.id; notify не должен угадывать). Профиль не найден → None:
+        курьерские уведомления не создаются, ошибок и падений нет.
+        """
+        if courier_id is None:
+            return None
+        profile = await self.couriers.get_profile_by_id(courier_id)
+        return profile.user_id if profile else None
+
+    # ------------------------------------------------------------------
+    # Чтение: карточка и списки
+    # ------------------------------------------------------------------
 
     async def get_for_user(self, order_id: int, user_id: int, role: str) -> Order:
         """Карточка заказа для участника. Иначе OrderNotFoundError/AccessDeniedError."""
@@ -66,3 +154,503 @@ class OrderService:
             return order
 
         raise AccessDeniedError("Role not allowed")
+
+    async def list_orders(
+        self,
+        user_id: int,
+        role: str,
+        *,
+        scope: str | None,
+        status_filter: OrderStatus | None,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[Order], int]:
+        """Список заказов: клиент — только свои, админ — все, курьер — 403.
+
+        scope: 'active' (в работе) | 'history' (завершённые) | без значения — все.
+        Фильтр ?status= уточняет статус внутри скоупа. «Клиент видит только
+        свои» — проверка прав здесь, в service-слое, а не в запросе.
+        """
+        statuses = None
+        if scope == "active":
+            statuses = list(ACTIVE_CLIENT_STATUSES)
+        elif scope == "history":
+            statuses = list(HISTORY_CLIENT_STATUSES)
+
+        if role == Role.CLIENT.value:
+            return await self.orders.list_by_client(
+                user_id,
+                statuses=statuses,
+                status=status_filter,
+                page=page,
+                page_size=page_size,
+            )
+        if role == Role.ADMIN.value:
+            return await self.orders.list_all(
+                statuses=statuses,
+                status=status_filter,
+                page=page,
+                page_size=page_size,
+            )
+        # У курьера свой эндпойнт GET /v1/couriers/orders (активные,
+        # назначенные ему) — общий список заказов ему закрыт.
+        raise AccessDeniedError("Role not allowed on order list")
+
+    # ------------------------------------------------------------------
+    # Создание и расчёт
+    # ------------------------------------------------------------------
+
+    def quote(self, req: QuoteRequest):
+        """Предпросмотр стоимости/ETA без записи в БД (мобильная форма)."""
+        return calculate_price(req.pickup, req.dropoff, req.parcel.size)
+
+    async def create_order(self, req: CreateOrderRequest, user_id: int) -> Order:
+        """Создание заказа клиентом: заказ + журнал + order.created — ОДНОЙ транзакцией.
+
+        После flush/refresh у заказа есть id и created_at, поэтому снимок
+        (OrderSnapshot) собирается уже с реальными значениями. Откат любой
+        части — не остаётся ни строки заказа, ни истории, ни события.
+        """
+        order = Order(
+            client_id=user_id,
+            status=OrderStatus.CREATED,
+            pickup=req.pickup.model_dump(),
+            dropoff=req.dropoff.model_dump(),
+            parcel=req.parcel.model_dump(),
+            recipient=req.recipient.model_dump(),
+            comment=req.comment,
+        )
+        self.orders.add(order)
+        await self.session.flush()      # id заказа
+        await self.session.refresh(order)  # created_at (server_default)
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=None,
+                to_status=OrderStatus.CREATED,
+                initiator=Initiator.CLIENT,
+                initiator_id=user_id,
+            )
+        )
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderCreated(order=build_order_snapshot(order)),
+                "core",
+            ),
+        )
+        await self.session.commit()  # заказ + журнал + событие — атомарно
+        return order
+
+    # ------------------------------------------------------------------
+    # Изменение и отмена
+    # ------------------------------------------------------------------
+
+    async def update_order(
+        self, order_id: int, user_id: int, role: str, req: UpdateOrderRequest
+    ) -> Order:
+        """Изменение содержимого заказа (PATCH) до статуса «Забран».
+
+        Кто может: клиент-владелец и админ; после «Забран» — 409 (посылка
+        уже у курьера). Строка читается SELECT ... FOR UPDATE: правка адреса
+        не может пересечься с параллельным назначением (assign держит ту же
+        блокировку) — PATCH и отмена видят уже актуальный статус, а не
+        прочитанный до чужого коммита. Событие не публикуем: контракта
+        order.updated нет, придумывать изменения контракта без PR в common
+        нельзя.
+        """
+        order = await self.orders.get_by_id_for_update(order_id)
+        if order is None:
+            raise OrderNotFoundError
+        self._check_edit_access(order, user_id, role)
+
+        if order.status not in EDITABLE_STATUSES:
+            raise StatusConflictError(
+                code="order_not_editable",
+                current_status=order.status,
+                reason="Order can be edited only before pickup",
+            )
+
+        if req.pickup is not None:
+            order.pickup = req.pickup.model_dump()
+        if req.dropoff is not None:
+            order.dropoff = req.dropoff.model_dump()
+        if req.parcel is not None:
+            order.parcel = req.parcel.model_dump()
+        if req.recipient is not None:
+            order.recipient = req.recipient.model_dump()
+        if req.comment is not None:
+            order.comment = req.comment
+        await self._flush_and_refresh(order)
+        await self.session.commit()
+        return order
+
+    async def cancel_order(
+        self, order_id: int, user_id: int, role: str, reason: str
+    ) -> Order:
+        """Отмена с обязательной причиной: клиент — свой заказ до «Забран»,
+        админ — любой, кроме «Доставлен». История + order.status_changed — одной транзакцией.
+
+        Строка блокируется SELECT ... FOR UPDATE (как в assign): сценарий
+        «dispatch назначает курьера одновременно с отменой» — обе транзакции
+        сериализуются на строке заказа, отмена видит уже `assigned` и пишет
+        в историю переход assigned → cancelled, а не created → cancelled,
+        пропуская назначенного курьера. Право на отмену при этом не меняется
+        (до «Забран» — можно).
+        """
+        if role == Role.COURIER.value:
+            # Курьер заказы не отменяет (статус-машина запрещает, но для
+            # ясности ответа режем сразу 403, не 409).
+            raise AccessDeniedError("Courier role required to cancel orders")
+
+        order = await self.orders.get_by_id_for_update(order_id)
+        if order is None:
+            raise OrderNotFoundError
+        if role == Role.CLIENT.value and order.client_id != user_id:
+            raise OrderNotFoundError  # чужой заказ не раскрываем
+
+        initiator = Initiator.ADMIN if role == Role.ADMIN.value else Initiator.CLIENT
+        old_status = order.status
+        try:
+            order.status = transition(old_status, OrderStatus.CANCELLED, initiator)
+        except TransitionError as e:
+            raise StatusConflictError(
+                code="invalid_transition",
+                current_status=old_status,
+                reason=str(e),
+            ) from e
+
+        # courier_user_id — users.id назначенного курьера для notify: при
+        # отмене из assigned/picked_up/in_transit курьер должен получить
+        # уведомление cancelled (planner выбирает его по снимку заказа).
+        courier_user_id = await self._courier_user_id(order.courier_id)
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=old_status,
+                to_status=order.status,
+                initiator=initiator,
+                initiator_id=user_id,
+                reason=reason,
+            )
+        )
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderStatusChanged(
+                    order=build_order_snapshot(order, courier_user_id),
+                    old_status=old_status,
+                    new_status=order.status,
+                    initiator=initiator,
+                    comment=reason,
+                ),
+                "core",
+            ),
+        )
+        await self._flush_and_refresh(order)
+        await self.session.commit()
+        return order
+
+    # ------------------------------------------------------------------
+    # Назначение /internal (dispatch) и снятие
+    # ------------------------------------------------------------------
+
+    async def assign_order(
+        self, order_id: int, courier_id: int, initiator: Initiator
+    ) -> Order:
+        """POST /internal/orders/{id}/assign: created → assigned + courier_id.
+
+        Обе строки — заказа и профиля курьера — блокируются SELECT ... FOR
+        UPDATE: два параллельных assign дадут ровно один 200, второй увидит
+        не-created и получит 409 (НЭ7); проверка смены/лимита не гоняется
+        с параллельным назначением того же курьера (защита от гонки
+        «между /available и /assign курьер ушёл со смены / набрал лимит»).
+
+        Валидации ДО каких-либо записей — отказ не оставляет ни изменения
+        заказа, ни status_history, ни outbox_events (всё до мутации):
+        1. заказ существует и в статусе created — иначе 404/409;
+        2. initiator=system не назначает is_test и auto_assign_disabled
+           (НЭ8/ФТ-44) — 409 order_not_assignable; admin (ручное
+           переназначение) может назначать и их;
+        3. курьер существует — иначе 404 (CourierNotFoundError), а не 500
+           от FK-violation: dispatch по 404 не уходит в ретраи;
+        4. курьер на смене (shift_status != off) и не превышен лимит
+           активных заказов (assigned/picked_up/in_transit <
+           max_active_orders) — иначе 409 с телом контракта.
+
+        Назначение, запись журнала и order.assigned — одной транзакцией.
+        """
+        order = await self.orders.get_by_id_for_update(order_id)
+        if order is None:
+            raise OrderNotFoundError
+
+        if order.status != OrderStatus.CREATED:
+            # Контракт: 409 {code, current_status, reason}.
+            raise StatusConflictError(
+                code="order_not_assignable",
+                current_status=order.status,
+                reason="Order is not in 'created' status",
+            )
+
+        if initiator == Initiator.SYSTEM and (
+            order.is_test or order.auto_assign_disabled
+        ):
+            # НЭ8/ФТ-44: тестовые заказы и «после ручного переназначения»
+            # в автоназначение не попадают (dispatch фильтрует их и в
+            # pending, здесь — вторая линия защиты).
+            raise StatusConflictError(
+                code="order_not_assignable",
+                current_status=order.status,
+                reason="Order is not auto-assignable (is_test or auto_assign_disabled)",
+            )
+
+        courier = await self.couriers.get_profile_by_id_for_update(courier_id)
+        if courier is None:
+            # Без проверки Postgres дал бы FK violation → 500, а dispatch
+            # по 5xx уходит в GatewayUnavailable и бесконечные ретраи.
+            raise CourierNotFoundError
+
+        if courier.shift_status == ShiftStatus.OFF:
+            raise StatusConflictError(
+                code="courier_off_shift",
+                current_status=order.status,
+                reason="Courier is off shift",
+            )
+
+        active_orders = await self.orders.count_active_by_courier(courier_id)
+        if active_orders >= courier.max_active_orders:
+            raise StatusConflictError(
+                code="courier_limit_reached",
+                current_status=order.status,
+                reason=(
+                    f"Courier already has {active_orders} active orders "
+                    f"(max {courier.max_active_orders})"
+                ),
+            )
+
+        old_status = order.status
+        order.status = transition(old_status, OrderStatus.ASSIGNED, initiator)
+        order.courier_id = courier_id
+        # users.id назначенного курьера для order.assigned / OrderSnapshot (notify):
+        # courier_id в событии — couriers.id, courier_user_id — users.id.
+        # Профиль уже загружен (валидация) — второй SELECT не нужен.
+        courier_user_id = courier.user_id
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=old_status,
+                to_status=order.status,
+                initiator=initiator,
+                initiator_id=None,  # system (dispatch) / admin-модуль передаст свой id позже
+            )
+        )
+        # Снимок собирается ПОСЛЕ мутации: courier_id уже в заказе и в событии.
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderAssigned(
+                    order=build_order_snapshot(order, courier_user_id),
+                    courier_id=courier_id,
+                    initiator=initiator,
+                ),
+                "core",
+            ),
+        )
+        await self._flush_and_refresh(order)
+        await self.session.commit()
+        return order
+
+    async def release_order(
+        self,
+        order_id: int,
+        courier_id: int,
+        reason: str,
+        initiator_id: int | None = None,
+    ) -> Order:
+        """Снятие курьера с заказа (отказ курьера): assigned → created.
+
+        Отказ возможен только до «Забран» (посылка ещё у отправителя).
+        Инициатор перехода — сам курьер (Initiator.COURIER): статус-машина
+        разрешает ему assigned → created, а notify по initiator == "courier"
+        не шлёт отказавшемуся курьеру уведомление «заказ снят с вас»
+        (клиенту order_removed при этом уходит). initiator_id — users.id
+        отказавшегося курьера для журнала status_history.
+        """
+        order = await self.orders.get_by_id_for_update(order_id)
+        if order is None or order.courier_id != courier_id:
+            # Чужой/несуществующий заказ не раскрываем (404).
+            raise OrderNotFoundError
+
+        if order.status != OrderStatus.ASSIGNED:
+            raise StatusConflictError(
+                code="order_not_refusable",
+                current_status=order.status,
+                reason="Refuse is allowed only before pickup",
+            )
+
+        old_status = order.status
+        previous_courier_id = order.courier_id
+        # users.id снимаемого курьера для order.released (notify):
+        # previous_courier_id — couriers.id, previous_courier_user_id — users.id.
+        previous_courier_user_id = await self._courier_user_id(previous_courier_id)
+        order.status = transition(old_status, OrderStatus.CREATED, Initiator.COURIER)
+        order.courier_id = None  # заказ возвращается в очередь назначений
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=old_status,
+                to_status=order.status,
+                initiator=Initiator.COURIER,
+                initiator_id=initiator_id,
+                reason=reason,
+            )
+        )
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderReleased(
+                    order=build_order_snapshot(order),  # курьера уже нет → courier_user_id=None
+                    previous_courier_id=previous_courier_id,
+                    previous_courier_user_id=previous_courier_user_id,
+                    initiator=Initiator.COURIER,
+                    reason=reason,
+                ),
+                "core",
+            ),
+        )
+        await self._flush_and_refresh(order)
+        await self.session.commit()
+        return order
+
+    # ------------------------------------------------------------------
+    # Статусы курьером
+    # ------------------------------------------------------------------
+
+    async def set_status_by_courier(
+        self, order_id: int, courier_profile_id: int, target: OrderStatus, user_id: int
+    ) -> Order:
+        """Курьер переводит СВОЙ заказ: Забран → В пути → Доставлен.
+
+        Пропуск перехода — 409 (статус-машина), время фиксирует сервер
+        (created_at журнала и occurred_at события — now, не клиент).
+        История: инициатор «Курьер»; событие order.status_changed — одной транзакцией.
+        """
+        order = await self.orders.get_by_id_for_update(order_id)
+        if order is None or order.courier_id != courier_profile_id:
+            raise OrderNotFoundError
+
+        old_status = order.status
+        try:
+            order.status = transition(old_status, target, Initiator.COURIER)
+        except TransitionError as e:
+            raise StatusConflictError(
+                code="invalid_transition",
+                current_status=old_status,
+                reason=str(e),
+            ) from e
+
+        # users.id курьера в событии (notify): у заказа courier_id — couriers.id,
+        # поэтому резолвим профиль и берём couriers.user_id.
+        courier_user_id = await self._courier_user_id(order.courier_id)
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=old_status,
+                to_status=order.status,
+                initiator=Initiator.COURIER,
+                initiator_id=user_id,
+            )
+        )
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderStatusChanged(
+                    order=build_order_snapshot(order, courier_user_id),
+                    old_status=old_status,
+                    new_status=order.status,
+                    initiator=Initiator.COURIER,
+                    comment=None,
+                ),
+                "core",
+            ),
+        )
+        await self._flush_and_refresh(order)
+        await self.session.commit()
+        return order
+
+    # ------------------------------------------------------------------
+    # /internal: очередь назначения, активные заказы, участник
+    # ------------------------------------------------------------------
+
+    async def pending_orders(self, limit: int = 50) -> list[dict]:
+        """GET /internal/orders/pending: снимки заказов, ждущих курьера.
+
+        Статус `created`, не тестовые (НЭ8), без отключённого автоназначения,
+        старые первыми — это голова очереди для повторного обхода (ФТ-25).
+        """
+        orders = await self.orders.list_pending(limit=limit)
+        return [build_order_snapshot(o).model_dump(mode="json") for o in orders]
+
+    async def active_orders_by_courier(self, courier_id: int) -> list[dict]:
+        """GET /internal/couriers/{id}/orders/active: активные заказы курьера
+        (assigned/picked_up/in_transit) снимками — для построения маршрута (M8).
+
+        courier_user_id в каждом снимке — users.id курьера (notify/интеграции);
+        резолвим один раз, заказы у курьера все с одним и тем же courier_id.
+        """
+        courier_user_id = await self._courier_user_id(courier_id)
+        orders = await self.orders.list_by_courier(courier_id)
+        return [
+            build_order_snapshot(o, courier_user_id).model_dump(mode="json")
+            for o in orders
+        ]
+
+    async def participant(self, order_id: int, user_id: int, role: str) -> ParticipantResponse:
+        """GET /internal/orders/{id}/participant: проверка участника (M10, WS).
+
+        ВАЖНО (соглашение internal-api): user_id — всегда core.users.id (claim sub),
+        а заказ хранит couriers.id в orders.courier_id; для роли courier ядро
+        резолвит профиль по couriers.user_id и сравнивает уже с ним.
+        client_id/courier_id могут быть NULL (партнёрский/неназначенный заказ) —
+        это is_participant=false, а не 404. «Не участник» — штатный 200.
+        """
+        order = await self.orders.get_by_id(order_id)
+        if order is None:
+            raise OrderNotFoundError
+
+        if role == Role.ADMIN.value:
+            is_participant = True
+        elif role == Role.CLIENT.value:
+            is_participant = order.client_id == user_id
+        else:  # courier
+            profile = await self.couriers.get_profile_by_user_id(user_id)
+            is_participant = profile is not None and profile.id == order.courier_id
+
+        return ParticipantResponse(
+            is_participant=is_participant,
+            courier_id=order.courier_id,  # couriers.id — тот же, что в orders.courier_id
+            status=order.status,
+        )
+
+    # ------------------------------------------------------------------
+    # Внутренние хелперы
+    # ------------------------------------------------------------------
+
+    def _check_edit_access(self, order: Order, user_id: int, role: str) -> None:
+        """PATCH: клиент-владелец или админ. Курьер — 403, чужой заказ — 404."""
+        if role == Role.COURIER.value:
+            raise AccessDeniedError("Courier role cannot edit orders")
+        if role not in _EDIT_ROLES:
+            raise AccessDeniedError("Role not allowed")
+        if role == Role.CLIENT.value and order.client_id != user_id:
+            raise OrderNotFoundError

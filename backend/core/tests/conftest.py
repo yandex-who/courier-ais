@@ -40,12 +40,33 @@ os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import JSON, BigInteger, Integer, Text, TypeDecorator  # noqa: E402
+
+
+class _UuidText(TypeDecorator):
+    """UUID-колонка на SQLite: uuid.UUID ↔ TEXT.
+
+    В Postgres колонка outbox_events.event_id — настоящий UUID; SQLite
+    умеет только TEXT, поэтому uuid.UUID сериализуется в строку при
+    записи (write_event кладёт туда объект UUID). Читается строкой —
+    для ассертов и EventEnvelope этого достаточно (Pydantic UUID
+    принимает строку).
+    """
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        return str(value)
+
+    def process_result_value(self, value, dialect):
+        return value
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _prepare_sqlite_models():
     """Заменить Postgres-типы на SQLite-совместимые до импорта моделей."""
-    from sqlalchemy import JSON, Text
     from sqlalchemy.dialects import postgresql
 
     import app.db.models  # регистрирует таблицы в Base.metadata
@@ -57,7 +78,13 @@ def _prepare_sqlite_models():
             elif isinstance(column.type, postgresql.ENUM):
                 column.type = Text()
             elif isinstance(column.type, postgresql.UUID):
-                column.type = Text()
+                column.type = _UuidText()
+            elif column.primary_key and isinstance(column.type, BigInteger):
+                # BigInteger PK (OutboxEventMixin.id — без sqlite-варианта, как
+                # у core-таблиц с _PK_TYPE) не становится rowid-alias в SQLite:
+                # autoincrement не работает, INSERT падает с NOT NULL. Замена на
+                # INTEGER даёт «INTEGER PRIMARY KEY» — rowid-alias.
+                column.type = Integer()
 
     from app.db.session import init_schema
 

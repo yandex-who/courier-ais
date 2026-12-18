@@ -2,39 +2,128 @@
 Точка входа сервиса core (Ядро).
 
 Подключает все роутеры модулей:
-    identity, couriers, orders, partners, admin, reports
+    identity, couriers, orders (+ internal), partners, admin, reports
 
 При старте fail-fast проверяет конфигурацию (app.config.validate_config):
 без обязательной env-переменной JWT_SECRET сервис не поднимается —
 известный всему миру дефолтный секрет позволял бы подделывать токены.
+
+Lifespan поднимает OutboxRelay (задача 7 плана работ): фоновая задача
+забирает неотправленные события из core.outbox_events и публикует их в
+exchange delivery.events; после ack строка помечается published_at.
+Рестарт контейнера события не теряет (неотправленное останется в таблице)
+и не дублирует у потребителей (дедуп по event_id в processed_events).
+Без RABBITMQ_URL релей не стартует — сервис работает, события копятся
+в outbox и уйдут при следующем старте с настроенным брокером.
 """
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import validate_config
+from app.config import RABBITMQ_URL, validate_config
 from app.modules.identity.api import router as identity_router
+from app.modules.identity.internal_api import router as identity_internal_router
 from app.modules.couriers.api import router as couriers_router
+from app.modules.couriers.internal_api import router as couriers_internal_router
 from app.modules.orders.api import router as orders_router
+from app.modules.orders.internal_api import router as orders_internal_router
 from app.modules.partners.api import router as partners_router
 from app.modules.admin.api import router as admin_router
 from app.modules.reports.api import router as reports_router
+
+log = logging.getLogger(__name__)
 
 # Fail-fast: ConfigError без JWT_SECRET / с некорректными TTL — сервис
 # не стартует. Это осознанно (ревью: небезопасный дефолт jwt_secret).
 validate_config()
 
+# Логи — в stdout, без print (план работ, задача 17; формат common.logging_setup).
+from common.logging_setup import setup_logging  # noqa: E402
+
+setup_logging("core", level=os.environ.get("LOG_LEVEL", "INFO"))
+
+
+async def _run_outbox_relay() -> None:
+    """Жизненный цикл релея: подключение → publish → переподключение.
+
+    connect_robust сам восстанавливает связь после разрыва; если брокер
+    недоступен при старте — цикл ниже переподключается каждые 5 секунд,
+    пока не поднимется (события в это время ждут в таблице outbox_events).
+    Ошибки из OutboxRelay.run_forever (умерший канал/брокер) пробрасываются
+    сюда же (ревью: раньше они глотались внутри релея и reconnect-цикл
+    не срабатывал) — лог, пауза и ПОЛНОЕ пересоздание подключения с publisher.
+    """
+    from app.db.models import OutboxEvent
+    from app.db.session import AsyncSessionLocal
+    from common import messaging
+    from common.outbox import OutboxRelay
+
+    while True:
+        try:
+            connection = await messaging.connect(RABBITMQ_URL)
+            publisher = messaging.Publisher(connection)
+            await publisher.start()  # идемпотентно объявляет exchange/очереди/DLX
+            relay = OutboxRelay(AsyncSessionLocal, OutboxEvent, publisher)
+            await relay.run_forever()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("OutboxRelay: broker unavailable, retry in 5 s")
+            await asyncio.sleep(5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    relay_task: asyncio.Task | None = None
+    if RABBITMQ_URL:
+        relay_task = asyncio.create_task(_run_outbox_relay(), name="outbox-relay")
+        log.info("OutboxRelay started (delivery.events)")
+    else:
+        log.warning(
+            "RABBITMQ_URL is not set — OutboxRelay is NOT running; "
+            "events stay in core.outbox_events until the next start with a broker"
+        )
+    yield
+    if relay_task is not None:
+        relay_task.cancel()
+        try:
+            await relay_task
+        except asyncio.CancelledError:
+            pass
+        log.info("OutboxRelay stopped")
+
+
 app = FastAPI(
     title="Курьерская АИС: Ядро",
-    version="0.3.0",
+    version="0.6.0",
     description=(
         "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, "
         "администрирование, отчётность.\n\n"
-        "Реальная логика (v0.3): аутентификация (register/login/refresh/logout/me), "
-        "карточка заказа GET /v1/orders/{order_id} (участники: клиент-создатель, "
-        "назначенный курьер, админ), GET /v1/couriers/orders (активные заказы "
-        "курьера), GET /v1/couriers/orders/{order_id} (карточка назначенного "
-        "заказа). Остальные эндпойнты — заглушки OpenAPI (помечены «(заглушка)»)."
+        "Реальная логика (v0.6):\n"
+        "- identity: register/login/refresh/logout/me;\n"
+        "- orders: создание (заказ + история + order.created одной транзакцией), "
+        "карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт "
+        "стоимости/ETA (/quote);\n"
+        "- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, "
+        "отказ курьера (order.released); события публикует OutboxRelay;\n"
+        "- смены курьеров: POST /v1/couriers/shift/start|end меняют shift_status "
+        "в БД и публикуют courier.shift_changed;\n"
+        "- внутренние ручки для dispatch/tracking/notify: couriers/available "
+        "(кандидаты автоназначения), assign с валидацией курьера и заказа "
+        "(200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, "
+        "users/{id}/contacts — скрыты из OpenAPI;\n"
+        "- courier_user_id (users.id) во всех событиях с курьером и "
+        "previous_courier_user_id в order.released — для notify.\n\n"
+        "Заглушки (помечены «(заглушка)»): геопозиция (tracking), "
+        "модули partners/admin/reports."
     ),
+    lifespan=lifespan,
 )
 
 # CORS: разрешаем фронту (admin-web, mobile) дёргать API.
@@ -48,8 +137,11 @@ app.add_middleware(
 )
 
 app.include_router(identity_router)
+app.include_router(identity_internal_router)  # /internal/users/{id}/contacts — скрыт из OpenAPI
 app.include_router(couriers_router)
+app.include_router(couriers_internal_router)  # /internal/couriers/available — скрыт из OpenAPI
 app.include_router(orders_router)
+app.include_router(orders_internal_router)   # /internal/* — скрыт из OpenAPI
 app.include_router(partners_router)
 app.include_router(admin_router)
 app.include_router(reports_router)
