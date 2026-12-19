@@ -19,7 +19,11 @@ class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100, examples=["Иван"])
     email: str = Field(..., examples=["user@example.com"])
     phone: str = Field(..., max_length=20, examples=["+79111234567"])
-    password: str = Field(..., examples=["SuperPassword123"])
+    password: str = Field(
+        ...,
+        examples=["SuperPassword123"],
+        description="Минимум 8 символов (env PASSWORD_MIN_LENGTH), буквы и цифры",
+    )
     role: str = Field(default="client", examples=["client", "courier", "admin"])
 
     @field_validator("email")
@@ -41,8 +45,10 @@ class RegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_password(cls, v: str) -> str:
-        """Минимум 12 символов (env PASSWORD_MIN_LENGTH), буквы и цифры —
-        ревью: прежние 6 символов слишком уязвимы."""
+        """Минимум 8 символов (env PASSWORD_MIN_LENGTH), буквы и цифры.
+
+        Репорт Паши: сервер требовал 12 при 8 в приложении и плане — дефолт
+        снижен до 8; env может ужесточить, validate_config не даст ниже 8."""
         if len(v) < PASSWORD_MIN_LENGTH:
             raise ValueError(
                 f"Password must be at least {PASSWORD_MIN_LENGTH} characters long"

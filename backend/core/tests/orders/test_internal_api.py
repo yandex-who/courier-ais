@@ -15,6 +15,7 @@ from common.event_models import EventEnvelope, OrderAssigned, OrderSnapshot
 
 from tests.orders.conftest import (
     db_snapshot,
+    drop_courier_profile,
     register,
     seed_courier_profile,
     seed_order,
@@ -35,8 +36,12 @@ def seeded(client: TestClient):
     petr_uid = user_id_of(petr["access_token"])
     courier_no_profile_uid = user_id_of(courier_no_profile["access_token"])
 
+    # Иван и Пётр — рабочие курьеры (профиль регистрацией + активация).
     ivan_profile = seed_courier_profile(ivan_uid)
     petr_profile = seed_courier_profile(petr_uid)
+    # Олег — легаси-курьер без профиля (создан до правки регистрации):
+    # профиль, созданный регистрацией, удаляем, как у заявки из старой БД.
+    drop_courier_profile(courier_no_profile_uid)
 
     return {
         "maria": maria, "ivan": ivan, "petr": petr,

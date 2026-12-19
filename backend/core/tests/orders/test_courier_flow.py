@@ -169,9 +169,12 @@ class TestCourierRefuse:
         assert r.status_code == 200
         assert r.json() == {"order_id": oid, "status": "assigned"}
 
-    def test_refuse_without_profile_403(self, client, seeded):
+    def test_refuse_pending_courier_403(self, client, seeded):
+        """Репорт Паши: неотклонённая заявка ('pending') не попадает и на
+        мутации заказов — 403 guard-а, а не «профиль не найден»."""
         oleg = register(client, "Олег", "oleg@example.com", "+79117770003", "courier")
         oid = seed_order(client_id=seeded["maria_uid"],
                          courier_id=seeded["ivan_profile"], status="assigned")
         r = _refuse(client, oleg["access_token"], oid)
         assert r.status_code == 403
+        assert "not approved" in r.json()["detail"]

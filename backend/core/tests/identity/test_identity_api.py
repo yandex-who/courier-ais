@@ -45,6 +45,57 @@ class TestRegister:
         # Пара токенов курьера несёт courier_id claim.
         assert _payload(body["access_token"])["role"] == "courier"
 
+    def test_register_courier_pending_with_profile(self, client):
+        """Репорт Паши, план М1: курьер — «Ожидает подтверждения» (pending)
+        и с профилем core.couriers ОДНОЙ транзакцией регистрации: courier_id
+        есть уже в токене регистрации, без повторного логина."""
+        tokens = client.post("/v1/auth/register", json=REGISTER)
+        assert tokens.status_code == 201
+        claim = _payload(tokens.json()["access_token"])
+        assert claim["courier_id"] is not None
+
+        me = client.get("/v1/auth/me",
+                        headers=_bearer(tokens.json()["access_token"]))
+        assert me.status_code == 200
+        body = me.json()
+        assert body["role"] == "courier"
+        assert body["status"] == "pending"  # «Ожидает подтверждения»
+
+        # Профиль создан с дефолтами approve: вне смены, лимит 10.
+        from sqlalchemy import select
+
+        from app.db import models
+        from app.db.session import AsyncSessionLocal
+
+        async def profile_row():
+            async with AsyncSessionLocal() as s:
+                return (
+                    await s.execute(
+                        select(models.Courier).where(
+                            models.Courier.user_id == int(claim["sub"]))
+                    )
+                ).scalar_one()
+
+        import asyncio
+        profile = asyncio.run(profile_row())
+        assert profile.id == claim["courier_id"]
+        assert profile.shift_status.value == "off"
+        assert profile.max_active_orders == 10
+
+    def test_register_client_active_without_profile(self, client):
+        """Клиент — сразу «Активна», без профиля курьера и без claim."""
+        tokens = client.post("/v1/auth/register", json={
+            **REGISTER, "email": "maria@example.com", "role": "client",
+        })
+        assert tokens.status_code == 201
+        claim = _payload(tokens.json()["access_token"])
+        assert "courier_id" not in claim
+
+        me = client.get("/v1/auth/me",
+                        headers=_bearer(tokens.json()["access_token"]))
+        assert me.json()["status"] == "active"
+        assert me.json()["role"] == "client"
+
     def test_register_duplicate_400(self, client):
         client.post("/v1/auth/register", json=REGISTER)
         r = client.post("/v1/auth/register", json=REGISTER)
@@ -54,6 +105,15 @@ class TestRegister:
     def test_register_weak_password_422(self, client):
         r = client.post("/v1/auth/register", json={**REGISTER, "password": "short1"})
         assert r.status_code == 422
+
+    def test_register_password_8_chars_201(self, client):
+        """Репорт Паши: минимум 8 (приложение и план), не 12 — пароль ровно
+        из 8 символов с буквами и цифрой проходит регистрацию."""
+        r = client.post("/v1/auth/register", json={
+            **REGISTER, "email": "petr@example.com",
+            "phone": "+79119998877", "password": "passw0rd",
+        })
+        assert r.status_code == 201
 
     def test_register_bad_email_422(self, client):
         # user@domain без TLD — старый код это пропускал.
@@ -88,8 +148,10 @@ class TestMe:
         r = client.get("/v1/auth/me", headers=_bearer(tokens["access_token"]))
         assert r.status_code == 200
         body = r.json()
-        # Ревью: UI использует user.status и user.created_at.
-        assert body["status"] == "active"
+        # Ревью: UI использует user.status («Ожидает подтверждения» у
+        # курьера до одобрения — экран «Заявка на рассмотрении») и
+        # user.created_at.
+        assert body["status"] == "pending"
         assert body["created_at"] is not None
         assert body["role"] == "courier"
 
