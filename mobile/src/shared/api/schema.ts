@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * Регистрация пользователя
-         * @description Регистрация нового клиента или курьера. Заглушка — возвращает пример.
+         * @description Создаёт нового пользователя и выдаёт пару JWT токенов. Email строго local@domain.tld, пароль — минимум 12 символов, буквы и цифры.
          */
         post: operations["register_v1_auth_register_post"];
         delete?: never;
@@ -33,7 +33,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Вход в систему */
+        /**
+         * Вход в систему
+         * @description Проверяет credentials и выдаёт пару JWT токенов (expires_in — срок жизни access-токена в миллисекундах).
+         */
         post: operations["login_v1_auth_login_post"];
         delete?: never;
         options?: never;
@@ -50,7 +53,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Обновить access-токен */
+        /**
+         * Обновить токены
+         * @description Принимает refresh-токен (typ=refresh), отзывает его (ротация) и выдаёт новую пару. Access-токен здесь не принимается.
+         */
         post: operations["refresh_v1_auth_refresh_post"];
         delete?: never;
         options?: never;
@@ -68,8 +74,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Выйти
-         * @description Инвалидирует текущую пару токенов. Заглушка.
+         * Выход (инвалидация refresh-токена)
+         * @description Отзывает предъявленный refresh-токен по jti до истечения его срока. Refresh одноразовый: новый выдаётся только на /refresh (ротация). Повторный logout тем же токеном идемпотентен: revoked=False. Невалидный токен — 401.
          */
         post: operations["logout_v1_auth_logout_post"];
         delete?: never;
@@ -85,7 +91,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Профиль текущего пользователя */
+        /**
+         * Профиль текущего пользователя
+         * @description Данные авторизованного пользователя: id, имя, email, телефон, роль, status (UI проверяет `user.status !== "active"`) и created_at.
+         */
         get: operations["me_v1_auth_me_get"];
         put?: never;
         post?: never;
@@ -104,7 +113,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Открыть смену */
+        /**
+         * Открыть смену
+         * @description Курьер выходит на смену: `shift_status` в БД меняется на
+         *     `free`, публикуется `courier.shift_changed` (той же транзакцией). После этого
+         *     курьер виден в `/internal/couriers/available` для автоназначения, пока не
+         *     заполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без
+         *     изменений и без события (идемпотентно).
+         *
+         *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
+         *     или у курьера нет профиля в `core.couriers`.
+         */
         post: operations["start_shift_v1_couriers_shift_start_post"];
         delete?: never;
         options?: never;
@@ -121,7 +140,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Закрыть смену */
+        /**
+         * Закрыть смену
+         * @description Курьер уходит со смены: `shift_status` в БД меняется на
+         *     `off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение
+         *     перестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`
+         *     его не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в
+         *     статусе `off` — 200 без изменений и без события.
+         *
+         *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
+         *     или у курьера нет профиля в `core.couriers`.
+         */
         post: operations["end_shift_v1_couriers_shift_end_post"];
         delete?: never;
         options?: never;
@@ -136,8 +165,51 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Назначенные заказы курьера */
+        /**
+         * Назначенные заказы курьера
+         * @description Активные заказы текущего курьера (assigned / picked_up / in_transit),
+         *     новые сверху. Требуется Bearer JWT с ролью COURIER.
+         *
+         *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
+         *     или у курьера нет профиля в `core.couriers`.
+         */
         get: operations["list_courier_orders_v1_couriers_orders_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/couriers/orders/{order_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Карточка заказа (только для назначенного курьера)
+         * @description Возвращает карточку заказа только если он назначен текущему курьеру.
+         *     Требуется Bearer JWT с ролью COURIER.
+         *
+         *     **Правила доступа:**
+         *     - Курьер видит только заказы, назначенные его профилю. Профиль берётся из
+         *       claim `courier_id` JWT (ревью: STUB_COURIER_ID → TokenData.courier_id),
+         *       для старых токенов — из БД по `couriers.user_id`;
+         *     - Статус не ограничивает чтение: карточка доступна и до забора, и в пути,
+         *       и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам
+         *       перестаёт быть видимым);
+         *     - lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).
+         *
+         *     **Коды HTTP:**
+         *     - `401 Unauthorized` — токен не передан, недействителен или отозван
+         *     - `403 Forbidden` — роль токена не COURIER, либо у курьера нет профиля в `core.couriers`
+         *     - `404 Not Found` — заказ не существует или не назначен курьеру
+         *     (существование чужих заказов не раскрываем)
+         */
+        get: operations["get_courier_order_v1_couriers_orders__order_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -157,7 +229,7 @@ export interface paths {
         put?: never;
         /**
          * Принять заказ (курьером)
-         * @description Курьер подтверждает, что берёт заказ в работу.
+         * @description Назначенный заказ переводится в работу курьером. **(заглушка)**
          */
         post: operations["accept_order_v1_couriers_orders__order_id__accept_post"];
         delete?: never;
@@ -177,7 +249,13 @@ export interface paths {
         put?: never;
         /**
          * Отказаться от заказа (до забора)
-         * @description Курьер отказывается от заказа — статус возвращается в CREATED.
+         * @description Курьер отказывается от назначенного заказа с обязательным
+         *     комментарием: заказ возвращается в `created`, курьер сбрасывается
+         *     (`ReleaseOrder`), публикуется `order.released` с previous_courier_id —
+         *     dispatch переназначит. Отказ возможен только до «Забран» (после — 409).
+         *
+         *     **Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,
+         *     `404` — заказ не назначен курьеру, `409` — заказ уже «Забран»/в пути.
          */
         post: operations["refuse_order_v1_couriers_orders__order_id__refuse_post"];
         delete?: never;
@@ -197,7 +275,14 @@ export interface paths {
         put?: never;
         /**
          * Обновить статус заказа курьером
-         * @description Курьер переводит заказ в PICKED_UP, IN_TRANSIT или DELIVERED.
+         * @description Курьер переводит СВОЙ заказ по статус-машине:
+         *     PICKED_UP («Забран») → IN_TRANSIT («В пути») → DELIVERED («Доставлен»).
+         *     Пропуск перехода — 409; время фиксирует сервер; история — с инициатором
+         *     «Курьер»; событие `order.status_changed` уходит в той же транзакции, что
+         *     и изменение заказа.
+         *
+         *     **Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,
+         *     `404` — заказ не назначен курьеру, `409` — недопустимый переход.
          */
         post: operations["update_order_status_v1_couriers_orders__order_id__status_post"];
         delete?: never;
@@ -217,9 +302,29 @@ export interface paths {
         put?: never;
         /**
          * Передать геопозицию
-         * @description Курьер шлёт свои координаты. Заглушка — всегда 204.
+         * @description Курьер передаёт свою геопозицию. **(заглушка)** — запись геопозиции в сервисе tracking.
          */
         post: operations["update_location_v1_couriers_location_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orders/quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Расчёт стоимости и ETA (предпросмотр)
+         * @description Считает стоимость и оценку времени для формы нового заказа БЕЗ создания заказа: база + за каждый начавшийся км × коэффициент размера (S/M/L); расстояние — по прямой между точками забора и доставки. Адрес можно передать только текстом (`text`) — координаты получит геокодер dispatch (`POST /internal/routing/geocode`); если `lat`/`lon` уже переданы, используются они. Точный ETA придёт событием `order.eta_changed` после создания, здесь — запасной расчёт. Только роль `client`.
+         */
+        post: operations["quote_order_v1_orders_quote_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -234,14 +339,33 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Список заказов клиента
-         * @description Возвращает пагинированный список заказов текущего клиента.
+         * Список заказов (клиент — свои, админ — все)
+         * @description Пагинированный список заказов. Клиент видит только СВОИ заказы, админ —
+         *     все (проверка права «клиент видит только свои» — в service-слое).
+         *
+         *     Фильтры:
+         *     - `scope=active` — в работе (created/assigned/picked_up/in_transit);
+         *     - `scope=history` — завершённые (delivered/cancelled);
+         *     - без scope — все; `status` уточняет конкретный статус внутри скоупа.
+         *
+         *     Курьеру список закрыт (403): его заказы — GET /v1/couriers/orders.
          */
         get: operations["list_orders_v1_orders_get"];
         put?: never;
         /**
          * Создать заказ (клиент)
-         * @description Создаёт новый заказ от лица авторизованного клиента. Заглушка — возвращает пример ответа, в БД ничего не пишет.
+         * @description Создаёт заказ от лица авторизованного клиента: заказ, запись в журнале
+         *     статусов и событие `order.created` в outbox пишутся ОДНОЙ транзакцией
+         *     (откат не оставляет полузаписей). Стоимость считается на лету и не хранится.
+         *
+         *     Адреса (`pickup`/`dropoff`) принимаются текстом: если `lat`/`lon` не
+         *     переданы, core до записи заказа получает координаты у геокодера dispatch
+         *     (`POST /internal/routing/geocode`, кэш и проверка зоны — в dispatch).
+         *     Переданные координаты (карта/старый клиент) используются как есть.
+         *     Ошибка геокодера → `422`, недоступность dispatch → `503`, запись не создаётся.
+         *
+         *     Только роль `client` (партнёры создают заказы через свой модуль по api-key,
+         *     админ заказы не создаёт).
          */
         post: operations["create_order_v1_orders_post"];
         delete?: never;
@@ -258,8 +382,24 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Карточка заказа
-         * @description Возвращает полную карточку заказа по id.
+         * Карточка заказа (участники: клиент, назначенный курьер, админ)
+         * @description Возвращает полную карточку заказа по id (со стоимостью, вычисляемой на лету).
+         *     Требуется Bearer JWT.
+         *
+         *     **Правила доступа (участники заказа):**
+         *     - `client` — заказ, который он создал (`orders.client_id` = его `users.id`);
+         *     - `courier` — заказ, назначенный его профилю (`orders.courier_id` → `core.couriers.id`
+         *       по `users.id` из JWT), в любом статусе: курьеру нужна карточка и до забора,
+         *       и в пути, и после доставки;
+         *     - `admin` — любой заказ (staff).
+         *
+         *     Партнёры читают свои заказы через api-key (модуль partners), сюда не входят.
+         *
+         *     **Коды HTTP:**
+         *     - `401 Unauthorized` — токен не передан, невалиден или истёк;
+         *     - `403 Forbidden` — у курьера из токена нет профиля в `core.couriers` (неучтённый курьер);
+         *     - `404 Not Found` — заказ не существует **или** не является вашим
+         *       (существование чужих заказов не раскрываем).
          */
         get: operations["get_order_v1_orders__order_id__get"];
         put?: never;
@@ -267,7 +407,19 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Изменить заказ (до «Забран»)
+         * @description Изменение содержимого доставки: адреса, посылка, получатель, комментарий.
+         *     Доступно, пока заказ в статусе `created`/`assigned` — после «Забран»
+         *     посылка уже у курьера и изменение отклоняется `409` (`order_not_editable`).
+         *
+         *     Права: клиент-владелец или админ. Событие не публикуется — контракта
+         *     `order.updated` нет, а контракты меняются только через PR в `common`.
+         *     Адреса в `pickup`/`dropoff` можно передать только текстом — координаты
+         *     резолвит геокодер dispatch (как при создании); ошибка геокодера → `422`,
+         *     недоступность → `503`, заказ не меняется.
+         */
+        patch: operations["update_order_v1_orders__order_id__patch"];
         trace?: never;
     };
     "/v1/orders/{order_id}/cancel": {
@@ -280,8 +432,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Отменить заказ
-         * @description Отмена заказа клиентом/партнёром/админом по правилам статус-машины.
+         * Отменить заказ (клиент/админ)
+         * @description Отмена с ОБЯЗАТЕЛЬНОЙ причиной. Клиент отменяет свой заказ до «Забран»
+         *     (после — `409`); админ — на любом статусе, кроме «Доставлен». Курьер
+         *     заказы не отменяет (`403`).
+         *
+         *     История и событие `order.status_changed` (new_status=`cancelled`,
+         *     comment=причина) пишутся одной транзакцией.
          */
         post: operations["cancel_order_v1_orders__order_id__cancel_post"];
         delete?: never;
@@ -299,7 +456,7 @@ export interface paths {
         };
         /**
          * Отследить заказ
-         * @description Текущая геопозиция курьера и ETA для заказа в доставке.
+         * @description Текущая геопозиция курьера и ETA для заказа в доставке. **(заглушка)** — реальное положение и ETA отдаёт сервис tracking (WebSocket + Redis); эндпойнт останется как REST-фолбэк для карточки заказа.
          */
         get: operations["track_order_v1_orders__order_id__track_get"];
         put?: never;
@@ -482,8 +639,40 @@ export interface components {
             extra?: string | null;
         };
         /**
+         * AddressInput
+         * @description Адрес в запросе (форма заказа/расчёта/правки).
+         *
+         *     `text` обязателен; `lat`/`lon` можно не передавать — тогда core
+         *     геокодирует адрес через dispatch (POST /internal/routing/geocode) до
+         *     записи заказа. Если координаты пришли (карта, старый клиент, тесты) —
+         *     используются как есть, геокодер не вызывается. Передавать только одну
+         *     координату из пары нельзя (422).
+         */
+        AddressInput: {
+            /**
+             * Text
+             * @example Лиговский пр., д. 50
+             */
+            text: string;
+            /**
+             * Lat
+             * @example 59.92
+             */
+            lat?: number | null;
+            /**
+             * Lon
+             * @example 30.36
+             */
+            lon?: number | null;
+            /**
+             * Extra
+             * @example офис 12
+             */
+            extra?: string | null;
+        };
+        /**
          * CancelOrderRequest
-         * @description Отмена заказа.
+         * @description Отмена заказа. Причина обязательна (план работ: «отмена с обязательной причиной»).
          */
         CancelOrderRequest: {
             /**
@@ -551,11 +740,11 @@ export interface components {
         };
         /**
          * CreateOrderRequest
-         * @description Создание заказа клиентом.
+         * @description Создание заказа клиентом (адреса текстом; координаты — с карты или по геокодеру).
          */
         CreateOrderRequest: {
-            pickup: components["schemas"]["Address"];
-            dropoff: components["schemas"]["Address"];
+            pickup: components["schemas"]["AddressInput"];
+            dropoff: components["schemas"]["AddressInput"];
             parcel: components["schemas"]["Parcel"];
             recipient: components["schemas"]["Recipient"];
             /**
@@ -645,23 +834,56 @@ export interface components {
         };
         /**
          * LoginRequest
-         * @description Вход в систему по email + пароль.
+         * @description Вход в систему.
          */
         LoginRequest: {
             /**
              * Email
-             * @example ivan@example.com
+             * @example user@example.com
              */
             email: string;
             /**
              * Password
-             * @example strong-password
+             * @example SuperPassword123
              */
             password: string;
         };
         /**
+         * LogoutRequest
+         * @description Выход: отзываем предъявленный refresh-токен (и его jti запоминаем
+         *     до истечения срока его жизни).
+         */
+        LogoutRequest: {
+            /**
+             * Refresh Token
+             * @example refresh_token_abc123
+             */
+            refresh_token: string;
+        };
+        /**
+         * LogoutResponse
+         * @description Подтверждение выхода.
+         */
+        LogoutResponse: {
+            /**
+             * Revoked
+             * @example true
+             */
+            revoked: boolean;
+            /**
+             * Detail
+             * @default Logged out
+             * @example Logged out
+             */
+            detail: string;
+        };
+        /**
          * MeResponse
-         * @description Текущий пользователь.
+         * @description Профиль текущего пользователя.
+         *
+         *     status и created_at добавлены по ревью: UI проверяет
+         *     `user.status !== "active"` (заблокированные пользователи) и показывает
+         *     дату регистрации (created_at).
          */
         MeResponse: {
             /**
@@ -671,12 +893,12 @@ export interface components {
             id: number;
             /**
              * Name
-             * @example Иван Иванов
+             * @example Иван
              */
             name: string;
             /**
              * Email
-             * @example ivan@example.com
+             * @example user@example.com
              */
             email: string;
             /**
@@ -684,8 +906,11 @@ export interface components {
              * @example +79111234567
              */
             phone: string;
-            /** @example client */
-            role: components["schemas"]["Role"];
+            /**
+             * Role
+             * @example courier
+             */
+            role: string;
             /**
              * Status
              * @example active
@@ -723,8 +948,35 @@ export interface components {
             page_size: number;
         };
         /**
+         * OrderQuoteResponse
+         * @description Расчёт без создания заказа: цена, расстояние, запасной ETA.
+         */
+        OrderQuoteResponse: {
+            /**
+             * Price Rub
+             * @example 259
+             */
+            price_rub: number;
+            /**
+             * Distance Km
+             * @example 3.2
+             */
+            distance_km: number;
+            /**
+             * Eta Minutes
+             * @example 10
+             */
+            eta_minutes: number;
+            /**
+             * Size
+             * @example M
+             * @enum {string}
+             */
+            size: "S" | "M" | "L";
+        };
+        /**
          * OrderResponse
-         * @description Полная карточка заказа.
+         * @description Полная карточка заказа. price_rub вычисляется на лету (не хранится).
          */
         OrderResponse: {
             /**
@@ -772,6 +1024,11 @@ export interface components {
              * @example false
              */
             auto_assign_disabled: boolean;
+            /**
+             * Price Rub
+             * @example 259
+             */
+            price_rub: number;
             /** Expected At */
             expected_at?: string | null;
             /**
@@ -807,6 +1064,11 @@ export interface components {
              * @example Невский пр., д. 28
              */
             dropoff_text: string;
+            /**
+             * Price Rub
+             * @example 259
+             */
+            price_rub: number;
             /**
              * Created At
              * Format: date-time
@@ -848,7 +1110,7 @@ export interface components {
         };
         /**
          * Parcel
-         * @description Параметры посылки.
+         * @description Параметры посылки. Вес — как в мобильной форме: 0,1–30 кг (АК-8).
          */
         Parcel: {
             /**
@@ -856,6 +1118,13 @@ export interface components {
              * @example 2.5
              */
             weight_kg: number;
+            /**
+             * Size
+             * @default M
+             * @example M
+             * @enum {string}
+             */
+            size: "S" | "M" | "L";
             /**
              * Length Cm
              * @example 30
@@ -1023,6 +1292,15 @@ export interface components {
             total: number;
         };
         /**
+         * QuoteRequest
+         * @description Расчёт стоимости/ETA без создания заказа (предпросмотр в мобильной форме).
+         */
+        QuoteRequest: {
+            pickup: components["schemas"]["AddressInput"];
+            dropoff: components["schemas"]["AddressInput"];
+            parcel: components["schemas"]["Parcel"];
+        };
+        /**
          * Recipient
          * @description Получатель заказа.
          */
@@ -1045,12 +1323,12 @@ export interface components {
         };
         /**
          * RefreshRequest
-         * @description Обновление access-токена.
+         * @description Обновление токена.
          */
         RefreshRequest: {
             /**
              * Refresh Token
-             * @example eyJhbGciOi...
+             * @example refresh_token_abc123
              */
             refresh_token: string;
         };
@@ -1067,17 +1345,17 @@ export interface components {
         };
         /**
          * RegisterRequest
-         * @description Регистрация нового пользователя (клиент или курьер).
+         * @description Регистрация нового пользователя.
          */
         RegisterRequest: {
             /**
              * Name
-             * @example Иван Иванов
+             * @example Иван
              */
             name: string;
             /**
              * Email
-             * @example ivan@example.com
+             * @example user@example.com
              */
             email: string;
             /**
@@ -1087,20 +1365,18 @@ export interface components {
             phone: string;
             /**
              * Password
-             * @example strong-password
+             * @example SuperPassword123
              */
             password: string;
             /**
+             * Role
              * @default client
              * @example client
+             * @example courier
+             * @example admin
              */
-            role: components["schemas"]["Role"];
+            role: string;
         };
-        /**
-         * Role
-         * @enum {string}
-         */
-        Role: "client" | "courier" | "admin";
         /**
          * ShiftStatus
          * @enum {string}
@@ -1129,31 +1405,35 @@ export interface components {
         };
         /**
          * TokenResponse
-         * @description Пара токенов JWT.
+         * @description Ответ с токенами.
+         *
+         *     expires_in — срок жизни access-токена в МИЛЛИСЕКУНДАХ (ревью: мобильный
+         *     клиент ожидает это поле, чтобы отслеживать протухание и вовремя звать
+         *     /refresh; в мобилках общепринято считать в мс).
+         *     refresh_expires_in — то же для refresh-токена.
          */
         TokenResponse: {
-            /**
-             * Access Token
-             * @example eyJhbGciOi...
-             */
+            /** Access Token */
             access_token: string;
-            /**
-             * Refresh Token
-             * @example eyJhbGciOi...
-             */
+            /** Refresh Token */
             refresh_token: string;
             /**
              * Token Type
              * @default bearer
-             * @example bearer
              */
             token_type: string;
             /**
              * Expires In
-             * @default 900
-             * @example 900
+             * @description Срок жизни access-токена, мс
+             * @example 900000
              */
             expires_in: number;
+            /**
+             * Refresh Expires In
+             * @description Срок жизни refresh-токена, мс
+             * @example 2592000000
+             */
+            refresh_expires_in: number;
         };
         /**
          * UpdateLocationRequest
@@ -1170,6 +1450,26 @@ export interface components {
              * @example 30.34
              */
             lon: number;
+        };
+        /**
+         * UpdateOrderRequest
+         * @description Изменение заказа (PATCH) до статуса «Забран».
+         *
+         *     Менять можно только содержимое доставки: адреса, посылку, получателя,
+         *     комментарий. Идентификаторы, статус, источник (клиент/партнёр) — нет:
+         *     смена состава полей заказа идёт через создание/отмену, а не через PATCH.
+         *     Адрес без координат геокодируется так же, как при создании.
+         */
+        UpdateOrderRequest: {
+            pickup?: components["schemas"]["AddressInput"] | null;
+            dropoff?: components["schemas"]["AddressInput"] | null;
+            parcel?: components["schemas"]["Parcel"] | null;
+            recipient?: components["schemas"]["Recipient"] | null;
+            /**
+             * Comment
+             * @example Позвонить за час
+             */
+            comment?: string | null;
         };
         /**
          * UpdateOrderStatusRequest
@@ -1238,7 +1538,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MeResponse"];
+                    "application/json": components["schemas"]["TokenResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1325,7 +1625,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogoutRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -1333,9 +1637,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LogoutResponse"];
+                };
+            };
+            /** @description Refresh-токен невалиден */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Invalid refresh token"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1378,6 +1703,34 @@ export interface operations {
                     "application/json": components["schemas"]["StartShiftResponse"];
                 };
             };
+            /** @description Токен не передан или недействителен */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "JWT token is required"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не COURIER или профиль курьера не найден */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier profile not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
         };
     };
     end_shift_v1_couriers_shift_end_post: {
@@ -1398,6 +1751,34 @@ export interface operations {
                     "application/json": components["schemas"]["EndShiftResponse"];
                 };
             };
+            /** @description Токен не передан или недействителен */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "JWT token is required"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не COURIER или профиль курьера не найден */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier profile not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
         };
     };
     list_courier_orders_v1_couriers_orders_get: {
@@ -1416,6 +1797,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CourierOrdersListResponse"];
+                };
+            };
+            /** @description Токен не передан или недействителен */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "JWT token is required"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не COURIER или профиль курьера не найден */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier profile not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_courier_order_v1_couriers_orders__order_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CourierOrderResponse"];
+                };
+            };
+            /** @description Токен не передан или недействителен */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "JWT token is required"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не COURIER или профиль курьера не найден */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier profile not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Заказ не существует или не назначен курьеру */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Order not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1475,6 +1957,22 @@ export interface operations {
                     "application/json": components["schemas"]["CourierOrderResponse"];
                 };
             };
+            /** @description Отказ недоступен: заказ уже «Забран» и далее */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "order_not_refusable",
+                     *       "current_status": "picked_up",
+                     *       "reason": "Refuse is allowed only before pickup"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1508,6 +2006,22 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CourierOrderResponse"];
+                };
+            };
+            /** @description Недопустимый переход (пропуск статуса / из конечного) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "invalid_transition",
+                     *       "current_status": "assigned",
+                     *       "reason": "Переход 'assigned' → 'delivered' не разрешён"
+                     *     }
+                     */
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -1552,11 +2066,65 @@ export interface operations {
             };
         };
     };
+    quote_order_v1_orders_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderQuoteResponse"];
+                };
+            };
+            /** @description Адрес не удалось геокодировать (проверьте адрес) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Could not geocode address: Неизвестный адрес"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Сервис геокодирования (dispatch) недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Geocoder service is unavailable"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     list_orders_v1_orders_get: {
         parameters: {
             query?: {
                 page?: number;
                 page_size?: number;
+                /** @description active — в работе, history — завершённые */
+                scope?: string | null;
                 status?: components["schemas"]["OrderStatus"] | null;
             };
             header?: never;
@@ -1607,13 +2175,60 @@ export interface operations {
                     "application/json": components["schemas"]["OrderResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Токен не передан, невалиден или истёк */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Invalid or expired token"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не client */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Role 'admin' is not allowed for this action"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Адрес не удалось геокодировать (проверьте адрес) */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    /**
+                     * @example {
+                     *       "detail": "Could not geocode address: Неизвестный адрес"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Сервис геокодирования (dispatch) недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Geocoder service is unavailable"
+                     *     }
+                     */
+                    "application/json": unknown;
                 };
             };
         };
@@ -1638,6 +2253,48 @@ export interface operations {
                     "application/json": components["schemas"]["OrderResponse"];
                 };
             };
+            /** @description Токен не передан, невалиден или истёк */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Invalid or expired token"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Курьер без профиля в core.couriers (неучтённый курьер) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier profile not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Заказ не существует или вызывающий не его участник */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Order not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1645,6 +2302,118 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_order_v1_orders__order_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderResponse"];
+                };
+            };
+            /** @description Токен не передан, невалиден или истёк */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Invalid or expired token"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не допущена (курьер) или чужой профиль */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier role cannot edit orders"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Заказ не существует или не ваш (не раскрываем) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Order not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Заказ уже «Забран»/в пути/завершён — изменение недоступно */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "order_not_editable",
+                     *       "current_status": "picked_up",
+                     *       "reason": "Order can be edited only before pickup"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Адрес не удалось геокодировать (проверьте адрес) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Could not geocode address: Неизвестный адрес"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Сервис геокодирования (dispatch) недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Geocoder service is unavailable"
+                     *     }
+                     */
+                    "application/json": unknown;
                 };
             };
         };
@@ -1671,6 +2440,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrderResponse"];
+                };
+            };
+            /** @description Токен не передан, невалиден или истёк */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Invalid or expired token"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Роль не допущена (курьер / партнёр без JWT) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Courier role required to cancel orders"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Заказ не существует или не ваш */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Order not found"
+                     *     }
+                     */
+                    "application/json": unknown;
+                };
+            };
+            /** @description Отмена недопустима по статус-машине (например, после «Забран») */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "code": "invalid_transition",
+                     *       "current_status": "picked_up",
+                     *       "reason": "'client' не может отменить заказ в статусе 'picked_up'"
+                     *     }
+                     */
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

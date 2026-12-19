@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 import { ActivityIndicator, Button, SectionList, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { FINAL_STATUSES, Row, STATUS_LABEL } from "../domain";
+import { colors } from "../theme";
 
 type Props = {
   /** Должна быть стабильной (объявлена вне компонента): от неё зависит перезагрузка */
@@ -40,12 +41,12 @@ export default function OrdersListView({ load, onOpen, onLoaded }: Props) {
     }, [reload]),
   );
 
-  if (loading && rows.length === 0) return <ActivityIndicator style={{ marginTop: 40 }} />;
+  if (loading && rows.length === 0) return <ActivityIndicator color={colors.text} style={{ marginTop: 40 }} />;
   if (error) {
     return (
       <View style={s.center}>
         <Text>{error}</Text>
-        <Button title="Повторить" onPress={() => void reload()} />
+        <Button color={colors.text} title="Повторить" onPress={() => void reload()} />
       </View>
     );
   }
@@ -62,24 +63,79 @@ export default function OrdersListView({ load, onOpen, onLoaded }: Props) {
       refreshing={loading}
       onRefresh={() => void reload()}
       ListEmptyComponent={<Text style={s.center}>Заказов нет</Text>}
+      contentContainerStyle={{ paddingBottom: 24 }}
       renderSectionHeader={({ section }) => <Text style={s.section}>{section.title}</Text>}
-      renderItem={({ item }) => (
-        <TouchableOpacity style={s.card} onPress={() => onOpen(item.id)}>
-          <Text style={s.title}>Заказ №{item.id}</Text>
-          {item.pickup ? <Text>Забрать: {item.pickup}</Text> : null}
-          <Text>{item.pickup ? `Доставить: ${item.address}` : item.address}</Text>
-          <Text>Получатель: {item.recipient}</Text>
-          <Text style={s.status}>{STATUS_LABEL[item.status]}</Text>
-        </TouchableOpacity>
-      )}
+      renderItem={({ item }) => {
+        const done = FINAL_STATUSES.includes(item.status);
+        return (
+          <TouchableOpacity style={[s.card, done && s.cardDone]} activeOpacity={0.7} onPress={() => onOpen(item.id)}>
+            <View style={s.head}>
+              <Text style={s.title}>Заказ №{item.id}</Text>
+              <Text style={[s.pill, done ? s.pillDone : s.pillActive]}>{STATUS_LABEL[item.status]}</Text>
+            </View>
+            <View style={s.route}>
+              {item.pickup ? <View style={s.routeLine} /> : null}
+              {item.pickup ? (
+                <View style={s.stop}>
+                  <View style={s.dot} />
+                  <View style={s.stopText}>
+                    <Text style={s.stopLabel}>Забрать</Text>
+                    <Text style={s.address}>{item.pickup}</Text>
+                  </View>
+                </View>
+              ) : null}
+              <View style={s.stop}>
+                <View style={s.ring} />
+                <View style={s.stopText}>
+                  <Text style={s.stopLabel}>Доставить</Text>
+                  <Text style={s.address}>{item.address}</Text>
+                </View>
+              </View>
+            </View>
+            <Text style={s.recipient}>Получатель: {item.recipient}</Text>
+          </TouchableOpacity>
+        );
+      }}
     />
   );
 }
 
 const s = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
-  section: { padding: 8, paddingLeft: 16, backgroundColor: "#f3f3f3", fontWeight: "600" },
-  card: { padding: 16, borderBottomWidth: 1, borderColor: "#eee", gap: 4 },
-  title: { fontWeight: "600", fontSize: 16 },
-  status: { color: "#666" },
+  section: {
+    paddingHorizontal: 16,
+    paddingTop: 20,
+    paddingBottom: 8,
+    backgroundColor: colors.bg,
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 1,
+    textTransform: "uppercase",
+  },
+  card: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    borderRadius: 16,
+    backgroundColor: colors.bg,
+    gap: 14,
+  },
+  cardDone: { borderColor: colors.line },
+  head: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  title: { fontWeight: "700", fontSize: 18 },
+  pill: { fontSize: 12, fontWeight: "700", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, overflow: "hidden" },
+  pillActive: { backgroundColor: colors.text, color: colors.bg },
+  pillDone: { borderWidth: 1, borderColor: colors.textFaint, color: colors.textMuted },
+  route: { gap: 12 },
+  routeLine: { position: "absolute", left: 5, top: 10, bottom: 14, width: 2, backgroundColor: colors.line },
+  stop: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
+  dot: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.text, marginTop: 4 },
+  ring: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: colors.text, backgroundColor: colors.bg, marginTop: 4 },
+  stopText: { flex: 1 },
+  stopLabel: { fontSize: 11, fontWeight: "700", letterSpacing: 0.8, textTransform: "uppercase", color: colors.textFaint },
+  address: { fontSize: 15 },
+  recipient: { color: colors.textMuted, fontSize: 14 },
 });

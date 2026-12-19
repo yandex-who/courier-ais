@@ -1,5 +1,6 @@
 import React from "react";
 import { StyleSheet, Text, TextInput, TextInputProps, View } from "react-native";
+import { colors } from "../theme";
 
 type Props = TextInputProps & { label: string; error?: string };
 
@@ -15,8 +16,8 @@ export default function Field({ label, error, ...input }: Props) {
 
 const s = StyleSheet.create({
   wrap: { gap: 4 },
-  label: { color: "#555", fontSize: 12 },
-  input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 12 },
-  inputError: { borderColor: "crimson" },
-  error: { color: "crimson", fontSize: 12 },
+  label: { color: colors.textMuted, fontSize: 12 },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 12 },
+  inputError: { borderWidth: 2 },
+  error: { color: colors.text, fontSize: 12, fontWeight: "700" },
 });
