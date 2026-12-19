@@ -1,8 +1,9 @@
 """Слой API модуля couriers: курьеры и смены.
 
-Реальные эндпойнты: POST /v1/couriers/shift/start|end (смена: shift_status
-в БД меняется и публикуется courier.shift_changed одной транзакцией),
-GET /v1/couriers/orders (активные заказы курьера),
+Реальные эндпойнты: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift
+(смена: shift_status в БД меняется и публикуется courier.shift_changed одной
+транзакцией; статусы free/busy пересчитываются по лимиту активных заказов —
+shift_rules.py), GET /v1/couriers/orders (активные заказы курьера),
 GET /v1/couriers/orders/{order_id} (карточка назначенного заказа),
 POST /v1/couriers/orders/{order_id}/refuse (отказ → заказ обратно в «Создан»,
 событие order.released) и POST /v1/couriers/orders/{order_id}/status
@@ -10,8 +11,12 @@ POST /v1/couriers/orders/{order_id}/refuse (отказ → заказ обрат
 выполняет модуль orders (он — единственный, кто меняет заказ, см. README):
 роуты couriers только идентифицируют профиль и делегируют OrderService.
 Внутренняя ручка /internal/couriers/available (очередь кандидатов для
-автоназначения dispatch) живёт в couriers/internal_api.py.
-Остальное — заглушки OpenAPI (геопозиция — tracking), помечены «(заглушка)».
+автоназначения dispatch) живёт в couriers/internal_api.py; свежесть
+координат кандидатов проверяет tracking-клиент positions.py (degraded-поле,
+не 500 — задача 10). Заглушек в этом модуле больше нет: геопозиция курьера —
+зона ответственности tracking (POST /v1/tracking/points), «принять заказ»
+не входит в статус-машину (кнопка мобильного клиента: назначенный заказ
+уже готов к работе, первый статус — «Забран»).
 
 Ревью: STUB_COURIER_ID удалён. Идентификация курьера двухступенчатая:
 claim courier_id из JWT (id профиля core.couriers; identity кладёт его при
@@ -24,7 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.enums import OrderStatus, Role, ShiftStatus
+from common.enums import Role, ShiftStatus
 from app.db.models import Order
 from app.dependencies import get_db_session, get_token_data, revocation_store
 from app.modules.couriers.schemas import (
@@ -32,8 +37,8 @@ from app.modules.couriers.schemas import (
     CourierOrdersListResponse,
     EndShiftResponse,
     RefuseOrderRequest,
+    ShiftStatusResponse,
     StartShiftResponse,
-    UpdateLocationRequest,
     UpdateOrderStatusRequest,
 )
 from app.modules.couriers.service import CourierService
@@ -102,6 +107,54 @@ def _courier_card(order: Order) -> CourierOrderResponse:
 
 # ============== Смены (реальные: shift_status в БД + событие) ==============
 
+@router.get(
+    "/shift",
+    response_model=ShiftStatusResponse,
+    summary="Текущая смена курьера",
+    description="""Статус смены (free/busy/off) и счётчик активных заказов —
+для экрана переключателя смены (восстановление состояния после старта
+приложения без повторного «щелчка» сменой). Требуется Bearer JWT роли COURIER.
+
+**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
+или у курьера нет профиля в `core.couriers`.
+""",
+    responses={
+        401: {
+            "description": "Токен не передан или недействителен",
+            "content": {"application/json": {
+                "example": {"detail": "JWT token is required"}}},
+        },
+        403: {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {"application/json": {
+                "example": {"detail": "Courier profile not found"}}},
+        },
+    },
+)
+async def get_shift(
+    courier=Depends(get_current_courier),
+    db: AsyncSession = Depends(get_db_session),
+) -> ShiftStatusResponse:
+    """free/busy/off + счётчик активных заказов из БД."""
+    _, courier_id = courier
+    if courier_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Courier profile not found",
+        )
+    service = CourierService(db)
+    try:
+        profile, active_orders = await service.get_shift(courier_id)
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    return ShiftStatusResponse(
+        courier_id=profile.id,
+        shift_status=profile.shift_status,
+        active_orders=active_orders,
+        max_active_orders=profile.max_active_orders,
+    )
+
+
 @router.post(
     "/shift/start",
     response_model=StartShiftResponse,
@@ -110,7 +163,9 @@ def _courier_card(order: Order) -> CourierOrderResponse:
 `free`, публикуется `courier.shift_changed` (той же транзакцией). После этого
 курьер виден в `/internal/couriers/available` для автоназначения, пока не
 заполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без
-изменений и без события (идемпотентно).
+изменений и без события (идемпотентно). Если курьер вышел на смену с полным
+лимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных
+заказов (мобильный экран показывает счётчик из этого же ответа).
 
 **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
 или у курьера нет профиля в `core.couriers`.
@@ -142,11 +197,14 @@ async def start_shift(
     service = CourierService(db)
     try:
         profile = await service.start_shift(courier_id)
+        active_orders = await service.orders.count_active_by_courier(profile.id)
     except AccessDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return StartShiftResponse(
         courier_id=profile.id,
         shift_status=profile.shift_status,
+        active_orders=active_orders,
+        max_active_orders=profile.max_active_orders,
         started_at=datetime.now(timezone.utc),
     )
 
@@ -159,7 +217,8 @@ async def start_shift(
 `off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение
 перестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`
 его не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в
-статусе `off` — 200 без изменений и без события.
+статусе `off` — 200 без изменений и без события. Счётчик активных заказов в
+ответе показывает, сколько заказов курьер ещё везёт (их нужно довезти).
 
 **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER
 или у курьера нет профиля в `core.couriers`.
@@ -191,11 +250,14 @@ async def end_shift(
     service = CourierService(db)
     try:
         profile = await service.end_shift(courier_id)
+        active_orders = await service.orders.count_active_by_courier(profile.id)
     except AccessDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return EndShiftResponse(
         courier_id=profile.id,
         shift_status=profile.shift_status,
+        active_orders=active_orders,
+        max_active_orders=profile.max_active_orders,
         ended_at=datetime.now(timezone.utc),
     )
 
@@ -336,28 +398,6 @@ def _order_404() -> HTTPException:
 
 
 @router.post(
-    "/orders/{order_id}/accept",
-    response_model=CourierOrderResponse,
-    summary="Принять заказ (курьером)",
-    description="Назначенный заказ переводится в работу курьером. **(заглушка)**",
-)
-def accept_order(
-    order_id: int,
-    courier=Depends(get_current_courier),
-) -> CourierOrderResponse:
-    return CourierOrderResponse(
-        id=order_id,
-        status=OrderStatus.ASSIGNED,
-        recipient_name="Иван Иванов",
-        recipient_phone="+79111234567",
-        pickup_text="Лиговский пр., д. 50",
-        dropoff_text="Невский пр., д. 28",
-        lat=59.94,
-        lon=30.33,
-    )
-
-
-@router.post(
     "/orders/{order_id}/refuse",
     response_model=CourierOrderResponse,
     summary="Отказаться от заказа (до забора)",
@@ -454,14 +494,3 @@ async def update_order_status(
     except StatusConflictError as e:
         return _conflict(e)  # type: ignore[return-value]
     return _courier_card(order)
-
-
-@router.post(
-    "/location",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Передать геопозицию",
-    description="Курьер передаёт свою геопозицию. **(заглушка)** — запись геопозиции в сервисе tracking.",
-)
-def update_location(req: UpdateLocationRequest) -> None:
-    # Заглушка: реальная запись геопозиции — в сервисе tracking.
-    return None

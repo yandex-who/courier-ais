@@ -14,7 +14,10 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 # Добавить корень проекта (backend) в sys.path, чтобы импортировать common и другие модули.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# env.py лежит в backend/core/alembic/, поэтому backend/ — это parents[2],
+# а НЕ parent.parent (= backend/core/, из-за него app находился по совпадению
+# имён с backend/core/app, а common не находился вовсе).
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 # Импортировать Base и все модели (важно для autogenerate).

@@ -33,14 +33,22 @@ Initiator в журнале/событиях:
 - system — служебные переходы (assign от dispatch): initiator_id не
   заполняется;
 - отказ курьера (release_order) — initiator=courier, initiator_id = users.id
-  отказавшегося курьера; notify по initiator != courier отличает отказ от
+  отказавшегося курьера для журнала status_history; notify по initiator != courier отличает отказ от
   снятия админом/системой и не шлёт курьеру уведомление о снятии с него самого.
+
+Пересчёт смены (задача 9 плана): каждая мутация, меняющая число активных
+заказов курьера (assign / release / статусы / отмена), той же транзакцией
+пересчитывает free↔busy по лимиту (shift_rules.resolve_shift_status) и при
+реальном изменении публикует courier.shift_changed. Так статус «Занят» —
+производная от счётчика, а не ручной флаг: dispatch-подписчик на
+shift_changed обходит очередь и после освобождения курьера.
 """
 from __future__ import annotations
 
 from common.enums import Initiator, OrderStatus, Role, ShiftStatus
 from common.event_models import (
     Address,
+    CourierShiftChanged,
     EventEnvelope,
     OrderAssigned,
     OrderCreated,
@@ -49,8 +57,9 @@ from common.event_models import (
 )
 from common.outbox import write_event
 
-from app.db.models import Order, OutboxEvent, StatusHistory
+from app.db.models import Courier, Order, OutboxEvent, StatusHistory
 from app.modules.couriers.repository import CourierRepository
+from app.modules.couriers.shift_rules import resolve_shift_status
 from app.modules.orders.geocoder import DispatchGeocoder, get_geocoder
 from app.modules.orders.pricing import calculate_price
 from app.modules.orders.repository import (
@@ -415,6 +424,11 @@ class OrderService:
                 "core",
             ),
         )
+        # Задача 9: отмена заказа с курьером освобождает слот лимита —
+        # busy→free той же транзакцией (как отказ/снятие).
+        await self._recalc_courier_shift(
+            order.courier_id, reason=f"order cancelled: {reason}"
+        )
         await self._flush_and_refresh(order)
         await self.session.commit()
         return order
@@ -526,6 +540,13 @@ class OrderService:
                 "core",
             ),
         )
+        # Задача 9: назначение могло заполнить лимит — free→busy той же
+        # транзакцией (active_orders уже посчитан валидацией, +1 за этот заказ).
+        await self._recalc_courier_shift(
+            courier_id,
+            active_orders + 1,
+            reason="auto-assign: active orders limit reached",
+        )
         await self._flush_and_refresh(order)
         await self.session.commit()
         return order
@@ -590,6 +611,10 @@ class OrderService:
                 "core",
             ),
         )
+        # Задача 9: отказ освобождает слот лимита — busy→free той же транзакцией.
+        await self._recalc_courier_shift(
+            previous_courier_id, reason=f"order released: {reason}"
+        )
         await self._flush_and_refresh(order)
         await self.session.commit()
         return order
@@ -647,6 +672,12 @@ class OrderService:
                 ),
                 "core",
             ),
+        )
+        # Задача 9: «Доставлен» освобождает слот лимита — busy→free той же
+        # транзакцией. «Забран»/«В пути» счётчик не меняют — пересчёт
+        # тихо не найдёт изменений (без события).
+        await self._recalc_courier_shift(
+            order.courier_id, reason=f"order {order.status.value}: slot freed"
         )
         await self._flush_and_refresh(order)
         await self.session.commit()
@@ -709,6 +740,62 @@ class OrderService:
     # ------------------------------------------------------------------
     # Внутренние хелперы
     # ------------------------------------------------------------------
+
+    async def _recalc_courier_shift(
+        self, courier_id: int | None, active_orders: int | None = None, *, reason: str
+    ) -> None:
+        """Пересчитать free/busy курьера по лимиту активных заказов (задача 9).
+
+        Вызывается в ТОЙ ЖЕ транзакции, что и мутация заказа (до commit):
+        free↔busy и courier.shift_changed пишутся атомарно с изменением
+        заказа — событие не может «перегнать» назначение или отстать от него.
+        Правило — чистая функция shift_rules.resolve_shift_status: off не
+        трогается (вышедший со смены не «занятее» от назначения), free/busy
+        считаются от счётчика активных заказов против max_active_orders.
+
+        active_orders: если мутация его уже посчитала (assign валидировал
+        лимит) — передаётся готовым; иначе (release/статусы/отмена) —
+        одним запросом count_active_by_courier. Профиль не найден или
+        курьера в заказе нет — тихо пропускаем: «мёртвый» courier_id не
+        должен ронять мутацию заказа.
+
+        Событие публикуется ТОЛЬКО при реальном изменении статуса: обычный
+        путь (лимит далеко не полон) не спамит shift_changed на каждый
+        assign — см. идемпотентность _set_shift в CourierService.
+        """
+        if courier_id is None:
+            return
+        profile = await self.couriers.get_profile_by_id(courier_id)
+        if profile is None:
+            return
+        if active_orders is None:
+            # Сессия с autoflush=False: мутация заказа (courier_id=None,
+            # status=delivered/cancelled) ещё не в БД — без flush счётчик
+            # увидел бы СТАРЫЙ набор активных заказов и пересчитал смену
+            # по данным до мутации. Flush не коммитит: откат всей транзакции
+            # по-прежнему откатывает всё.
+            await self.session.flush()
+            active_orders = await self.orders.count_active_by_courier(courier_id)
+
+        target = resolve_shift_status(
+            profile.shift_status, active_orders, profile.max_active_orders
+        )
+        if target == profile.shift_status:
+            return  # free→free / busy→busy / off→off — без события
+
+        profile.shift_status = target
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                CourierShiftChanged(
+                    courier_id=profile.id,
+                    shift_status=target,
+                    reason=reason,
+                ),
+                "core",
+            ),
+        )
 
     def _check_edit_access(self, order: Order, user_id: int, role: str) -> None:
         """PATCH: клиент-владелец или админ. Курьер — 403, чужой заказ — 404."""

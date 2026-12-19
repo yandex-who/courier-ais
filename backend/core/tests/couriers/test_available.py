@@ -8,10 +8,14 @@
 - только со свободным лимитом (active_orders < max_active_orders);
 - active_orders — заказы assigned / picked_up / in_transit (доставленные
   и отменённые не считаются);
+- только с пользователем «Активна» (заблокированный курьер не кандидат);
+- degraded: нет свежей точки в tracking / tracking недоступен → курьер
+  остаётся в списке с degraded=true (не 500, не пустой список);
 - без JWT (закрытая docker-сеть) и вне OpenAPI (в core.json пути нет).
 """
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -58,8 +62,29 @@ def seeded(client: TestClient):
     }
 
 
+def _block_user(user_id: int) -> None:
+    """Заблокировать пользователя напрямую в БД (как это сделает админ M5)."""
+    import asyncio
+
+    async def run():
+        from sqlalchemy import update
+
+        from app.db import models
+        from app.db.session import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as s:
+            await s.execute(
+                update(models.User)
+                .where(models.User.id == user_id)
+                .values(status="blocked")
+            )
+            await s.commit()
+
+    asyncio.run(run())
+
+
 class TestCouriersAvailable:
-    def test_filters_off_shift_and_limit(self, client, seeded):
+    def test_filters_off_shift_and_limit(self, client, seeded, positions):
         r = client.get("/internal/couriers/available")
         assert r.status_code == 200, r.text
 
@@ -75,11 +100,12 @@ class TestCouriersAvailable:
             "shift_status": "free",
             "active_orders": 1,  # delivered/cancelled не в счёт
             "max_active_orders": 2,
+            "degraded": False,  # tracking подменён: свежая точка есть
         }
         assert by_id[seeded["sidor_profile"]]["active_orders"] == 0
         assert by_id[seeded["sidor_profile"]]["shift_status"] == "busy"
 
-    def test_active_orders_counts_only_active_statuses(self, client, seeded):
+    def test_active_orders_counts_only_active_statuses(self, client, seeded, positions):
         """assigned/picked_up/in_transit — в счёт; delivered/cancelled — нет."""
         # У Ивана (лимит 2) уже один assigned: добавляем picked_up и
         # in_transit — станет 3/2, курьер выпадает из available.
@@ -93,7 +119,7 @@ class TestCouriersAvailable:
         assert seeded["ivan_profile"] not in ids  # 3 активных при лимите 2
         assert seeded["sidor_profile"] in ids
 
-    def test_empty_list_when_only_off_couriers(self, client):
+    def test_empty_list_when_only_off_couriers(self, client, positions):
         """Пустой список — штатный ответ: курьеров на смене нет вовсе,
         dispatch получит [] → Outcome.NO_COURIER (не NO_DATA и не ошибку)."""
         courier = register(client, "Егор", "egor@example.com",
@@ -104,7 +130,7 @@ class TestCouriersAvailable:
         assert r.status_code == 200
         assert r.json() == []
 
-    def test_works_without_jwt(self, client, seeded):
+    def test_works_without_jwt(self, client, seeded, positions):
         """Внутренняя ручка: токена нет — и не нужно (закрытая сеть)."""
         r = client.get("/internal/couriers/available")  # без Authorization
         assert r.status_code == 200
@@ -117,7 +143,7 @@ class TestCouriersAvailable:
         assert "/internal/couriers/available" not in schema["paths"]
         assert all(not p.startswith("/internal") for p in schema["paths"])
 
-    def test_shift_end_removes_courier_from_available(self, client, seeded):
+    def test_shift_end_removes_courier_from_available(self, client, seeded, positions):
         """Живой цикл: курьер закрыл смену — автоназначение его не видит."""
         from tests.orders.conftest import bearer
 
@@ -128,3 +154,51 @@ class TestCouriersAvailable:
         ids = [i["courier_id"] for i in client.get("/internal/couriers/available").json()]
         assert seeded["ivan_profile"] not in ids
         assert seeded["sidor_profile"] in ids
+
+
+class TestAvailableDegraded:
+    """Задача 10: свежие координаты из tracking; недоступность — degraded, не 500."""
+
+    def test_no_fresh_position_marks_degraded(self, client, seeded, positions):
+        """Нет свежей точки (TTL истёк) — курьер в списке с degraded=true:
+        dispatch сам решает, кого брать (SelectCourier требует позицию)."""
+        positions.fresh = {seeded["sidor_profile"]}  # свежая точка только у Сидора
+
+        r = client.get("/internal/couriers/available")
+        assert r.status_code == 200, r.text
+        by_id = {i["courier_id"]: i for i in r.json()}
+        assert by_id[seeded["ivan_profile"]]["degraded"] is True
+        assert by_id[seeded["sidor_profile"]]["degraded"] is False
+
+    def test_tracking_down_degrades_not_500(self, client, seeded, positions):
+        """Tracking недоступен (сетевая ошибка) — ручка живая: все курьеры
+        с degraded=true, статус 200 (задача 10: «не 500»)."""
+        positions.error = httpx.ConnectError("tracking is down")
+
+        r = client.get("/internal/couriers/available")
+        assert r.status_code == 200, r.text
+        items = r.json()
+        assert len(items) == 2  # Иван и Сидор — как без tracking
+        assert all(i["degraded"] is True for i in items)
+
+    def test_positions_checked_per_courier(self, client, seeded, positions):
+        """Клиент tracking опрашивается по каждому кандидату — по одному
+        запросу /internal/positions/{id} на курьера (контракт tracking)."""
+        client.get("/internal/couriers/available")
+        assert set(positions.calls) == {
+            seeded["ivan_profile"], seeded["sidor_profile"],
+        }
+
+
+class TestAvailableBlockedUser:
+    """Задача 10: кандидат = пользователь «Активна» (заблокированного
+    админом курьера автоназначение не видит, пока его не разблокируют)."""
+
+    def test_blocked_courier_excluded(self, client, seeded, positions):
+        _block_user(user_id_of(seeded["ivan"]["access_token"]))
+
+        r = client.get("/internal/couriers/available")
+        ids = [i["courier_id"] for i in r.json()]
+        assert seeded["ivan_profile"] not in ids  # заблокирован — не кандидат
+        assert seeded["sidor_profile"] in ids
+

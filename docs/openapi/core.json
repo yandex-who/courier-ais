@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Курьерская АИС: Ядро",
-    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.6):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end меняют shift_status в БД и публикуют courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): геопозиция (tracking), модули partners/admin/reports.",
-    "version": "0.6.0"
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.7):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту активных заказов (по умолчанию 10) при каждой мутации заказа, публикуется courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения + флаг degraded — нет свежих координат из tracking, при недоступности tracking не 500), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): модули partners/admin/reports. Геопозиция курьера — сервис tracking (POST /v1/tracking/points).",
+    "version": "0.7.0"
   },
   "paths": {
     "/v1/auth/register": {
@@ -211,13 +211,60 @@
         ]
       }
     },
+    "/v1/couriers/shift": {
+      "get": {
+        "tags": [
+          "couriers"
+        ],
+        "summary": "Текущая смена курьера",
+        "description": "Статус смены (free/busy/off) и счётчик активных заказов —\nдля экрана переключателя смены (восстановление состояния после старта\nприложения без повторного «щелчка» сменой). Требуется Bearer JWT роли COURIER.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "operationId": "get_shift_v1_couriers_shift_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShiftStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан или недействителен",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "JWT token is required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Роль не COURIER или профиль курьера не найден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Courier profile not found"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/couriers/shift/start": {
       "post": {
         "tags": [
           "couriers"
         ],
         "summary": "Открыть смену",
-        "description": "Курьер выходит на смену: `shift_status` в БД меняется на\n`free`, публикуется `courier.shift_changed` (той же транзакцией). После этого\nкурьер виден в `/internal/couriers/available` для автоназначения, пока не\nзаполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без\nизменений и без события (идемпотентно).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "description": "Курьер выходит на смену: `shift_status` в БД меняется на\n`free`, публикуется `courier.shift_changed` (той же транзакцией). После этого\nкурьер виден в `/internal/couriers/available` для автоназначения, пока не\nзаполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без\nизменений и без события (идемпотентно). Если курьер вышел на смену с полным\nлимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных\nзаказов (мобильный экран показывает счётчик из этого же ответа).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
         "operationId": "start_shift_v1_couriers_shift_start_post",
         "responses": {
           "200": {
@@ -264,7 +311,7 @@
           "couriers"
         ],
         "summary": "Закрыть смену",
-        "description": "Курьер уходит со смены: `shift_status` в БД меняется на\n`off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение\nперестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`\nего не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в\nстатусе `off` — 200 без изменений и без события.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "description": "Курьер уходит со смены: `shift_status` в БД меняется на\n`off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение\nперестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`\nего не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в\nстатусе `off` — 200 без изменений и без события. Счётчик активных заказов в\nответе показывает, сколько заказов курьер ещё везёт (их нужно довезти).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
         "operationId": "end_shift_v1_couriers_shift_end_post",
         "responses": {
           "200": {
@@ -430,54 +477,6 @@
         }
       }
     },
-    "/v1/couriers/orders/{order_id}/accept": {
-      "post": {
-        "tags": [
-          "couriers"
-        ],
-        "summary": "Принять заказ (курьером)",
-        "description": "Назначенный заказ переводится в работу курьером. **(заглушка)**",
-        "operationId": "accept_order_v1_couriers_orders__order_id__accept_post",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "order_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Order Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CourierOrderResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/couriers/orders/{order_id}/refuse": {
       "post": {
         "tags": [
@@ -604,41 +603,6 @@
                 }
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/couriers/location": {
-      "post": {
-        "tags": [
-          "couriers"
-        ],
-        "summary": "Передать геопозицию",
-        "description": "Курьер передаёт свою геопозицию. **(заглушка)** — запись геопозиции в сервисе tracking.",
-        "operationId": "update_location_v1_couriers_location_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateLocationRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -2023,6 +1987,24 @@
               "off"
             ]
           },
+          "active_orders": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Orders",
+            "default": 0,
+            "examples": [
+              2
+            ]
+          },
+          "max_active_orders": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Active Orders",
+            "default": 10,
+            "examples": [
+              10
+            ]
+          },
           "ended_at": {
             "type": "string",
             "format": "date-time",
@@ -2035,7 +2017,7 @@
           "ended_at"
         ],
         "title": "EndShiftResponse",
-        "description": "Ответ на завершение смены."
+        "description": "Ответ на завершение смены (счётчики — как в StartShiftResponse)."
       },
       "HTTPValidationError": {
         "properties": {
@@ -3062,6 +3044,48 @@
         ],
         "title": "ShiftStatus"
       },
+      "ShiftStatusResponse": {
+        "properties": {
+          "courier_id": {
+            "type": "integer",
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "shift_status": {
+            "$ref": "#/components/schemas/ShiftStatus",
+            "examples": [
+              "free"
+            ]
+          },
+          "active_orders": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Orders",
+            "examples": [
+              3
+            ]
+          },
+          "max_active_orders": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Active Orders",
+            "examples": [
+              10
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "courier_id",
+          "shift_status",
+          "active_orders",
+          "max_active_orders"
+        ],
+        "title": "ShiftStatusResponse",
+        "description": "GET /v1/couriers/shift — текущая смена для экрана переключателя.\n\nТот же набор полей, что и у start/end: мобильный экран рисует статус\nи счётчик из одного и того же ответа (восстановление после старта\nприложения — без «щёлкать смену, чтобы узнать состояние»)."
+      },
       "StartShiftResponse": {
         "properties": {
           "courier_id": {
@@ -3078,6 +3102,24 @@
               "free"
             ]
           },
+          "active_orders": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Orders",
+            "default": 0,
+            "examples": [
+              0
+            ]
+          },
+          "max_active_orders": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Max Active Orders",
+            "default": 10,
+            "examples": [
+              10
+            ]
+          },
           "started_at": {
             "type": "string",
             "format": "date-time",
@@ -3090,7 +3132,7 @@
           "started_at"
         ],
         "title": "StartShiftResponse",
-        "description": "Ответ на запуск смены."
+        "description": "Ответ на запуск смены.\n\nactive_orders/max_active_orders — счётчик заказов из ответа для\nмобильного экрана смены (план, блок Паши задача 6: «статус из ответа\nAPI + счётчик заказов»): курьер видит, сколько ещё заказов может взять."
       },
       "TokenResponse": {
         "properties": {
@@ -3135,35 +3177,6 @@
         ],
         "title": "TokenResponse",
         "description": "Ответ с токенами.\n\nexpires_in — срок жизни access-токена в МИЛЛИСЕКУНДАХ (ревью: мобильный\nклиент ожидает это поле, чтобы отслеживать протухание и вовремя звать\n/refresh; в мобилках общепринято считать в мс).\nrefresh_expires_in — то же для refresh-токена."
-      },
-      "UpdateLocationRequest": {
-        "properties": {
-          "lat": {
-            "type": "number",
-            "maximum": 90.0,
-            "minimum": -90.0,
-            "title": "Lat",
-            "examples": [
-              59.93
-            ]
-          },
-          "lon": {
-            "type": "number",
-            "maximum": 180.0,
-            "minimum": -180.0,
-            "title": "Lon",
-            "examples": [
-              30.34
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "lat",
-          "lon"
-        ],
-        "title": "UpdateLocationRequest",
-        "description": "Курьер передаёт свою геопозицию."
       },
       "UpdateOrderRequest": {
         "properties": {

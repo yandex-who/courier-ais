@@ -14,15 +14,23 @@ Nginx на /internal/* снаружи отвечает 404.
             "courier_id": 7,
             "shift_status": "free",
             "active_orders": 1,
-            "max_active_orders": 3
+            "max_active_orders": 10,
+            "degraded": false
         }
     ]
 
 Требования: courier_id — core.couriers.id; только курьеры на смене
 (shift_status != "off") со свободным лимитом (active_orders <
-max_active_orders); active_orders — число заказов курьера в статусах
-assigned / picked_up / in_transit. Пустой список — штатно: dispatch
-получает NO_COURIER и оставляет заказ в очереди.
+max_active_orders) и с пользователем в статусе «Активна»; active_orders —
+число заказов курьера в статусах assigned / picked_up / in_transit.
+degraded (задача 10): True — нет свежих координат из tracking (нет точки /
+tracking недоступен); курьер остаётся в ответе, dispatch сам решает, кого
+брать (SelectCourier требует свежую позицию). Пустой список — штатно:
+dispatch получает NO_COURIER и оставляет заказ в очереди.
+
+Свежесть координат — внешний по отношению к БД вопрос, поэтому клиент
+tracking (positions.py) внедряется FastAPI-зависимостью: в тестах
+подменяется dependency_overrides, в проде один httpx-клиент на процесс.
 """
 from __future__ import annotations
 
@@ -30,6 +38,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies import get_db_session
+from app.modules.couriers.positions import TrackingPositions, get_positions
 from app.modules.couriers.schemas import AvailableCourierResponse
 from app.modules.couriers.service import CourierService
 
@@ -43,13 +52,18 @@ router = APIRouter(prefix="/internal", tags=["internal"], include_in_schema=Fals
 )
 async def couriers_available(
     db: AsyncSession = Depends(get_db_session),
+    positions: TrackingPositions = Depends(get_positions),
 ) -> list[AvailableCourierResponse]:
-    """Кандидаты автоназначения: на смене и не превысившие лимит активных заказов.
+    """Кандидаты автоназначения: на смене, «Активна», не превысившие лимит.
 
     Вызывается без JWT: consumers dispatch ходят внутри docker-сети.
     Курьеры, которые выходят на смену через POST /v1/couriers/shift/start,
-    появляются здесь автоматически; ушедшие со смены (off) и работающие
-    на пределе лимита — исключаются.
+    появляются здесь автоматически; ушедшие со смены (off), работающие
+    на пределе лимита и заблокированные админом — исключаются.
+
+    Свежесть координата проверяется у tracking (positions.py): tracking
+    недоступен → курьеры возвращаются с degraded=true (не 500) — dispatch
+    фильтрует их сам, очередь назначений продолжает жить.
     """
     service = CourierService(db)
-    return await service.available_couriers()
+    return await service.available_couriers(positions=positions)
