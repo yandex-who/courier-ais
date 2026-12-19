@@ -1,4 +1,5 @@
-"""Слой данных: доступ к схеме БД `core` (и только к ней).
+"""
+Слой данных: доступ к схеме БД `core` (и только к ней).
 
 Реальные запросы для маппинга «JWT users.id → профиль core.couriers.id»
 (orders.courier_id ссылается на профили, а в токене курьера лежит users.id)
@@ -64,6 +65,26 @@ class CourierRepository:
         res = await self.session.execute(
             select(Courier)
             .where(Courier.shift_status != ShiftStatus.OFF)
+            .order_by(Courier.id)
+        )
+        return list(res.scalars().all())
+
+    async def list_on_shift_active(self) -> list[Courier]:
+        """Профили курьеров на смене И с пользователем «Активна» (задача 10).
+
+        JOIN core.users: заблокированный админом курьер (users.status != 'active')
+        не кандидат в автоназначение, пока его не разблокируют — блокировка
+        и так не снимает назначенные заказы, но НОВЫЕ назначать нельзя.
+        users.status — строка ('active' / 'blocked' / ...), см. модель User:
+        отдельного enum в common.enums нет, значение из словаря identity.
+        """
+        from app.db.models import User
+
+        res = await self.session.execute(
+            select(Courier)
+            .join(User, Courier.user_id == User.id)
+            .where(Courier.shift_status != ShiftStatus.OFF)
+            .where(User.status == "active")
             .order_by(Courier.id)
         )
         return list(res.scalars().all())

@@ -15,9 +15,17 @@ common/event_models.CourierShiftChanged). Повторный вызов без �
 
 Кандидаты автоназначения (GET /internal/couriers/available): на смене
 (shift_status != off) И с незанятым лимитом (active_orders <
-max_active_orders; active_orders — заказы в assigned/picked_up/in_transit).
-Счёт заказов берётся у модуля orders (OrderRepository) — как и в
-OrderService, сервис может работать с несколькими репозиториями своей схемы.
+max_active_orders; active_orders — заказы в assigned/picked_up/in_transit)
+И с пользователем в статусе «Активна» (заблокированного админом курьера
+автоназначение не видит, пока его не разблокируют). Счёт заказов берётся
+у модуля orders (OrderRepository) — как и в OrderService, сервис может
+работать с несколькими репозиториями своей схемы.
+
+Пересчёт free/busy по лимиту (задача 9 плана): после каждой мутации заказа
+у курьера (assign/release/статусы/отмена) модуль orders вызывает
+recalc_shift_status — смена считается из числа активных заказов, а событие
+courier.shift_changed публикуется только при реальном изменении. off —
+«запертый» статус: пересчёт его не трогает (см. shift_rules.py).
 """
 from __future__ import annotations
 
@@ -97,7 +105,10 @@ class CourierService:
         """shift/start: курьер на смене и свободен (free).
 
         free — «на смене, можно назначать»: после этого курьер появляется
-        в /internal/couriers/available (пока не заполнит лимит).
+        в /internal/couriers/available (пока не заполнит лимит). Если курьер
+        уже «Занят» (лимит полон после прошлого назначения), start переводит
+        его в free, а следующая мутация заказа пересчитает обратно в busy —
+        блокировать выход на смену из-за полного лимита незачем.
         """
         return await self._set_shift(courier_id, ShiftStatus.FREE)
 
@@ -109,20 +120,45 @@ class CourierService:
         """
         return await self._set_shift(courier_id, ShiftStatus.OFF)
 
+    async def get_shift(self, courier_id: int) -> tuple[Courier, int]:
+        """Текущая смена + счёт активных заказов (GET /v1/couriers/shift).
+
+        Счётчик нужен мобильному экрану смены (задача 6 плана у Паши):
+        «Свободен/Занят/Не на смене + счётчик заказов из ответа».
+        Профиль не найден — AccessDeniedError (403).
+        """
+        profile = await self.couriers.get_profile_by_id(courier_id)
+        if profile is None:
+            raise AccessDeniedError("Courier profile not found")
+        active_orders = await self.orders.count_active_by_courier(courier_id)
+        return profile, active_orders
+
     # ------------------------------------------------------------------
     # /internal/couriers/available: кандидаты автоназначения
     # ------------------------------------------------------------------
 
-    async def available_couriers(self) -> list[AvailableCourierResponse]:
+    async def available_couriers(
+        self,
+        positions=None,
+    ) -> list[AvailableCourierResponse]:
         """GET /internal/couriers/available (dispatch, каждый обход очереди).
 
         Условия контракта: courier_id — core.couriers.id; только на смене
         (shift_status != off) и со свободным лимитом (active_orders <
-        max_active_orders). active_orders — заказы курьера в статусах
+        max_active_orders) и с пользователем «Активна» (заблокированный
+        курьер не кандидат). active_orders — заказы курьера в статусах
         assigned / picked_up / in_transit (доставленные и отменённые лимит
         не занимают). Пустой список — штатно (нет курьеров на смене).
+
+        positions — клиент tracking (positions.py) для фильтра «свежие
+        координаты» из задачи 10: курьеры без свежего положения получают
+        degraded=true и остаются в списке (dispatch сам решает, что с ними
+        делать — SelectCourier их отфильтрует; недоступность tracking не
+        должна превращать ручку в 500). None — координаты не запрашиваются
+        (сервисное использование без tracking), поле degraded не теряет
+        смысла: оно означает «нет свежего положения», а не «tracking упал».
         """
-        profiles = await self.couriers.list_on_shift()
+        profiles = await self.couriers.list_on_shift_active()
         counts = await self.orders.active_counts_by_courier()
         return [
             AvailableCourierResponse(
@@ -130,7 +166,10 @@ class CourierService:
                 shift_status=p.shift_status,
                 active_orders=counts.get(p.id, 0),
                 max_active_orders=p.max_active_orders,
+                degraded=positions is not None
+                and not await positions.has_position(p.id),
             )
             for p in profiles
             if counts.get(p.id, 0) < p.max_active_orders
         ]
+

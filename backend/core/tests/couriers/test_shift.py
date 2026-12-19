@@ -1,12 +1,16 @@
-"""Смены курьера (ревью, пункт 2): shift/start|end меняют shift_status
-в БД и публикуют courier.shift_changed одной транзакцией.
+"""Смены курьера (ревью, пункт 2 + задача 9 плана): shift/start|end меняют
+shift_status в БД и публикуют courier.shift_changed одной транзакцией;
+GET /v1/couriers/shift показывает текущую смену со счётчиком.
 
 До этого эндпойнты были заглушками: статус в БД не менялся, автоназначение
 не имело кандидатов (shift_status по умолчанию off). Здесь проверяем:
 - изменение статуса в БД (а не только в ответе);
 - событие courier.shift_changed в outbox с контрактными полями;
 - идемпотентность: повторный вызов без смены статуса — 200 без события;
-- 403 для роли не courier и для курьера без профиля.
+- 403 для роли не courier и для курьера без профиля;
+- счётчик active_orders в ответах start/end/GET (экран смены в мобилке);
+- пересчёт free→busy при заполнении лимита (задача 9: статус считается
+  по лимиту активных заказов, а не хранится ручным флагом).
 """
 from __future__ import annotations
 
@@ -18,7 +22,14 @@ from fastapi.testclient import TestClient
 from common.enums import ShiftStatus
 from common.event_models import CourierShiftChanged, EventEnvelope
 
-from tests.orders.conftest import bearer, db_snapshot, register, seed_courier_profile, user_id_of
+from tests.orders.conftest import (
+    bearer,
+    db_snapshot,
+    register,
+    seed_courier_profile,
+    seed_order,
+    user_id_of,
+)
 
 
 def _courier_row(courier_id: int):
@@ -69,6 +80,21 @@ class TestStartShift:
         assert payload.courier_id == seeded["profile_id"]
         assert payload.shift_status == ShiftStatus.FREE
 
+    def test_start_returns_counters(self, client, seeded):
+        """Счётчик заказов в ответе (задача 6 у Паши: статус + счётчик из
+        ответа): назначенный заказ считается, лимит виден."""
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        seed_order(client_id=user_id_of(maria["access_token"]),
+                   courier_id=seeded["profile_id"], status="assigned")
+
+        r = client.post("/v1/couriers/shift/start",
+                        headers=bearer(seeded["courier"]["access_token"]))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["active_orders"] == 1
+        assert body["max_active_orders"] == 10  # новый дефолт (миграция 0002)
+
     def test_idempotent_no_spam(self, client, seeded):
         """Повторный start в статусе free — 200 без второго события."""
         first = client.post("/v1/couriers/shift/start",
@@ -76,7 +102,7 @@ class TestStartShift:
         assert first.status_code == 200
 
         second = client.post("/v1/couriers/shift/start",
-                            headers=bearer(seeded["courier"]["access_token"]))
+                             headers=bearer(seeded["courier"]["access_token"]))
         assert second.status_code == 200
         assert second.json()["shift_status"] == ShiftStatus.FREE
 
@@ -117,6 +143,21 @@ class TestEndShift:
         events = _shift_events()
         assert [e.payload["payload"]["shift_status"] for e in events] == ["free", "off"]
 
+    def test_end_keeps_active_orders_counter(self, client, seeded):
+        """Уход со смены не сбрасывает активные заказы: счётчик в ответе
+        показывает, сколько заказов курьер ещё везёт (их надо довезти)."""
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        seed_order(client_id=user_id_of(maria["access_token"]),
+                   courier_id=seeded["profile_id"], status="in_transit")
+
+        r = client.post("/v1/couriers/shift/end",
+                        headers=bearer(seeded["courier"]["access_token"]))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["shift_status"] == ShiftStatus.OFF
+        assert body["active_orders"] == 1
+
     def test_idempotent_no_spam(self, client, seeded):
         seed_free = register(client, "Пётр", "petr@example.com",
                              "+79119876543", "courier")
@@ -136,3 +177,200 @@ class TestEndShift:
             if row.payload["payload"]["courier_id"] == profile_id
         ]
         assert len(mine) == 1
+
+
+class TestGetShift:
+    """GET /v1/couriers/shift — восстановление состояния экрана смены."""
+
+    def test_off_before_start(self, client, seeded):
+        r = client.get("/v1/couriers/shift",
+                       headers=bearer(seeded["courier"]["access_token"]))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["shift_status"] == ShiftStatus.OFF
+        assert body["active_orders"] == 0
+        assert body["max_active_orders"] == 10
+
+    def test_free_with_orders_after_start(self, client, seeded):
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        client.post("/v1/couriers/shift/start",
+                    headers=bearer(seeded["courier"]["access_token"]))
+        seed_order(client_id=user_id_of(maria["access_token"]),
+                   courier_id=seeded["profile_id"], status="assigned")
+
+        r = client.get("/v1/couriers/shift",
+                       headers=bearer(seeded["courier"]["access_token"]))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["shift_status"] == ShiftStatus.FREE
+        assert body["active_orders"] == 1
+
+    def test_no_token_401(self, client, seeded):
+        r = client.get("/v1/couriers/shift")
+        assert r.status_code == 401
+
+    def test_client_role_403(self, client, seeded):
+        client_tok = register(client, "Мария", "maria@example.com",
+                              "+79117770001", "client")["access_token"]
+        r = client.get("/v1/couriers/shift", headers=bearer(client_tok))
+        assert r.status_code == 403
+
+
+class TestShiftRecalcByLimit:
+    """Задача 9: free/busy пересчитывается по лимиту активных заказов.
+
+    Смена считается из счётчика: назначение, заполнившее лимит, переводит
+    курьера в busy (событием) той же транзакцией; освобождение слота
+    (доставка/отказ/отмена) — обратно в free. off пересчёт не трогает.
+    """
+
+    def test_assign_fills_limit_sets_busy(self, client, seeded):
+        """Лимит 1: назначение через /internal/orders/{id}/assign переводит
+        курьера free → busy + courier.shift_changed, и он выпадает из
+        /internal/couriers/available (свободного лимита нет)."""
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        maria_uid = user_id_of(maria["access_token"])
+        # Лимит 1: одно назначение его заполнит.
+        _set_max_active(seeded["profile_id"], 1)
+        client.post("/v1/couriers/shift/start",
+                    headers=bearer(seeded["courier"]["access_token"]))
+        oid = seed_order(client_id=maria_uid)
+
+        r = client.post(f"/internal/orders/{oid}/assign",
+                        json={"courier_id": seeded["profile_id"],
+                              "initiator": "system"})
+        assert r.status_code == 200, r.text
+
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.BUSY
+
+        # События: free (start) и busy (пересчёт) — ровно два.
+        mine = [e for e in _shift_events()
+                if e.payload["payload"]["courier_id"] == seeded["profile_id"]]
+        assert [e.payload["payload"]["shift_status"] for e in mine] == ["free", "busy"]
+
+        # Лимит полон → в кандидатах автоназначения курьера больше нет.
+        ids = [i["courier_id"] for i in
+               client.get("/internal/couriers/available").json()]
+        assert seeded["profile_id"] not in ids
+
+    def test_deliver_frees_slot_back_to_free(self, client, seeded):
+        """Доставка освобождает слот: busy → free + событие, курьер снова
+        кандидат (полный цикл «занят → освободился»).
+
+        Назначение — через /internal/orders/{id}/assign: только оно
+        заполняет лимит и переводит курьера в busy (сидирование заказа
+        напрямую ORM пересчёт не запускает — это факт БД, не событие).
+        Дальше — полный цикл статусов до «Доставлен».
+        """
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        maria_uid = user_id_of(maria["access_token"])
+        _set_max_active(seeded["profile_id"], 1)
+        client.post("/v1/couriers/shift/start",
+                    headers=bearer(seeded["courier"]["access_token"]))
+        oid = seed_order(client_id=maria_uid)
+        r = client.post(f"/internal/orders/{oid}/assign",
+                        json={"courier_id": seeded["profile_id"],
+                              "initiator": "system"})
+        assert r.status_code == 200, r.text
+        # Назначение заполнило лимит — курьер busy.
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.BUSY
+
+        tok = bearer(seeded["courier"]["access_token"])
+        for target in ("picked_up", "in_transit", "delivered"):
+            r = client.post(f"/v1/couriers/orders/{oid}/status",
+                            json={"target_status": target}, headers=tok)
+            assert r.status_code == 200, (target, r.text)
+
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.FREE
+
+        mine = [e for e in _shift_events()
+                if e.payload["payload"]["courier_id"] == seeded["profile_id"]]
+        assert [e.payload["payload"]["shift_status"] for e in mine] == ["free", "busy", "free"]
+
+        ids = [i["courier_id"] for i in
+               client.get("/internal/couriers/available").json()]
+        assert seeded["profile_id"] in ids
+
+    def test_off_courier_stays_off_after_direct_assign(self, client, seeded):
+        """off — «запертый» статус: пересчёт его не меняет.
+
+        Назначение off-курьеру через /internal/assign само отклоняется
+        (409 courier_off_shift — защита от гонки с /available), поэтому
+        сценарий «прямое назначение админом off-курьеру» моделируется
+        сидированием заказа на off-профиль: пересчёт при статуса-переходах
+        не должен «открыть» смену задним числом.
+        """
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        # off-профиль с уже назначенным заказом (как после админского
+        # ручного назначения до ухода со смены — заказ остаётся везтись).
+        oid = seed_order(client_id=user_id_of(maria["access_token"]),
+                         courier_id=seeded["profile_id"], status="assigned")
+
+        tok = bearer(seeded["courier"]["access_token"])
+        for target in ("picked_up", "in_transit", "delivered"):
+            r = client.post(f"/v1/couriers/orders/{oid}/status",
+                            json={"target_status": target}, headers=tok)
+            assert r.status_code == 200, (target, r.text)
+
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.OFF
+        # Ни одного shift-события: смена не менялась (off «заперт»).
+        assert _shift_events() == []
+
+    def test_refuse_frees_busy_courier(self, client, seeded):
+        """Отказ курьера освобождает слот: busy → free (событие), заказ
+        возвращается в очередь назначений.
+
+        Назначение — через /internal/assign (только оно заполняет лимит
+        и делает курьера busy), затем отказ — слот освобождается.
+        """
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        maria_uid = user_id_of(maria["access_token"])
+        _set_max_active(seeded["profile_id"], 1)
+        client.post("/v1/couriers/shift/start",
+                    headers=bearer(seeded["courier"]["access_token"]))
+        oid = seed_order(client_id=maria_uid)
+        r = client.post(f"/internal/orders/{oid}/assign",
+                        json={"courier_id": seeded["profile_id"],
+                              "initiator": "system"})
+        assert r.status_code == 200, r.text
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.BUSY  # лимит полон
+
+        r = client.post(f"/v1/couriers/orders/{oid}/refuse",
+                        json={"reason": "Не успеваю"},
+                        headers=bearer(seeded["courier"]["access_token"]))
+        assert r.status_code == 200, r.text
+
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.FREE
+        mine = [e for e in _shift_events()
+                if e.payload["payload"]["courier_id"] == seeded["profile_id"]]
+        assert [e.payload["payload"]["shift_status"] for e in mine] == ["free", "busy", "free"]
+
+
+def _set_max_active(courier_id: int, value: int) -> None:
+    """Поменять лимит активных заказов курьера прямо в БД (админ M5)."""
+    async def run():
+        from sqlalchemy import update
+
+        from app.db import models
+        from app.db.session import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as s:
+            await s.execute(
+                update(models.Courier)
+                .where(models.Courier.id == courier_id)
+                .values(max_active_orders=value)
+            )
+            await s.commit()
+
+    asyncio.run(run())

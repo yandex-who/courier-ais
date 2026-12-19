@@ -310,3 +310,123 @@ common асинхронных не имеют — джоба целиком зе
 | Файл | Что изменилось |
 |---|---|
 | `common/tests/test_outbox.py` | `TestRunForeverPropagation` → синхронные тесты через `asyncio.run()`, метки `pytest.mark.asyncio` убраны |
+
+---
+
+# CHANGES — модуль couriers: смены по лимиту + кандидаты с координатами (v0.6.0 → v0.7.0)
+
+Задачи 9–11 Блока 3 плана работ (Макар). Контракт событий НЕ менялся
+(`courier.shift_changed` уже был в `common/event_models.py`); в ответе
+`/internal/couriers/available` добавлено ОПЦИОНАЛЬНОЕ поле `degraded` —
+dispatch (`gateways.py`) читает свои 4 поля по ключам и не ломается.
+Миграция одна: `0002_courier_limit_10` (server_default лимита 3 → 10,
+существующие строки не трогает). Новых env-переменных нет.
+
+## 1. free/busy пересчитывается по лимиту активных заказов (задача 9)
+
+«Занят/Свободен» — вычислимый статус: каждая мутация заказа, меняющая число
+активных заказов курьера (assign / отказ / статусы / отмена), той же
+транзакцией пересчитывает смену и при реальном изменении публикует
+`courier.shift_changed`. Дефолт лимита поднят с 3 до 10 (как в задаче:
+«статус пересчитывается по лимиту активных заказов (по умолчанию 10)»).
+
+Правило — чистая функция `app/modules/couriers/shift_rules.py::resolve_shift_status`
+(без БД и сети): `active_orders >= max_active_orders` → busy, иначе free;
+`off` — «запертый» статус, пересчёт его не меняет (назначение админом заказа
+off-курьеру смену не открывает). Вызывает её модуль orders (он — единственный,
+кто меняет заказ) в `_recalc_courier_shift`: той же транзакцией с заказом,
+событие не может «перегнать» назначение или отстать от него. Важно: сессия
+с `autoflush=False` — перед подсчётом слота делается flush, иначе счётчик
+видел бы состояние ДО мутации (тест `test_refuse_frees_busy_courier` ловит).
+
+Подписчик dispatch (`consumers.on_shift_changed`) получает события и при
+освобождении курьера — очередь переназначения обходится без ручного sweeper.
+
+| Файл | Что изменилось |
+|---|---|
+| `app/modules/couriers/shift_rules.py` | НОВЫЙ: `resolve_shift_status` (free/busy/off правило) + `shift_changed_event` |
+| `app/modules/orders/service.py` | `_recalc_courier_shift()` вызывается в `assign_order` (+1 слот), `release_order`, `set_status_by_courier` (delivered), `cancel_order` |
+| `app/db/models.py` | `Courier.max_active_orders` default 3 → 10 |
+| `alembic/versions/0002_courier_limit_10.py` | НОВЫЙ: server_default 10 (существующие строки не трогаются), downgrade → 3 |
+| `tests/couriers/test_shift_rules.py` | НОВЫЙ: юнит-тесты правила (off заперт, busy при >=, ошибки на кривых входах) |
+| `tests/couriers/test_shift.py` | +TestShiftRecalcByLimit: assign заполнил лимит → busy + событие + выпал из available; доставка/отказ освободили слот → free; off остаётся off |
+
+## 2. /internal/couriers/available: «Активна» + свежие координаты (задача 10)
+
+Кандидат теперь = на смене + пользователь «Активна» + лимит не исчерпан.
+Координаты — у tracking: новый клиент `app/modules/couriers/positions.py`
+(`GET /internal/positions/{id}`, 200 = свежая, 404 = нет точки) помечает
+курьера `degraded=true`, если точки нет ИЛИ tracking недоступен (сетевая
+ошибка/не-200/кривой JSON — никогда не бросает наружу): ручка available
+не превращается в 500, очередь назначений живёт на лимите/смене
+(«tracking недоступен → degraded-поле, не 500» — дословно из задачи).
+Курьер без свежей точки остаётся в списке: dispatch сам его отфильтрует
+(SelectCourier требует last_position_at), состав кандидатов не сжимается.
+
+| Файл | Что изменилось |
+|---|---|
+| `app/modules/couriers/positions.py` | НОВЫЙ: TrackingPositions (httpx, timeout 2 c, один клиент на процесс) + dependency `get_positions` + `close_positions` (lifespan) |
+| `app/modules/couriers/service.py` | `available_couriers(positions=...)`: фильтр «Активна» через `list_on_shift_active`, degraded по tracking |
+| `app/modules/couriers/repository.py` | +`list_on_shift_active()`: JOIN users, `users.status == 'active'` |
+| `app/modules/couriers/schemas.py` | `AvailableCourierResponse.degraded` (опц., default False — старым потребителям без разницы) |
+| `app/modules/couriers/internal_api.py` | внедрение `positions` через FastAPI-зависимость (в тестах подменяется) |
+| `app/main.py` | `close_positions()` в lifespan shutdown |
+| `tests/couriers/conftest.py` | НОВЫЙ: FakePositions (fresh-set/error-режимы, контракт «не бросает») |
+| `tests/couriers/test_available.py` | +TestAvailableDegraded (нет точки → degraded; tracking лежит → 200 без 500; по одному запросу на курьера) и TestAvailableBlockedUser (заблокирован — не кандидат) |
+
+## 3. GET /v1/couriers/shift + счётчики (задача 9/экран смены у Паши)
+
+Новый эндпойнт чтения текущей смены (восстановление экрана после старта
+приложения), а start/end теперь возвращают `active_orders` и
+`max_active_orders` — мобильный экран смены рисует «Свободен/Занят/Не на
+смене + счётчик заказов из ответа» (задача 6 блока Паши) одним ответом.
+
+| Файл | Что изменилось |
+|---|---|
+| `app/modules/couriers/api.py` | +`GET /v1/couriers/shift`; счётчики в start/end |
+| `app/modules/couriers/service.py` | +`get_shift()` |
+| `app/modules/couriers/schemas.py` | +`ShiftStatusResponse`; `StartShiftResponse/EndShiftResponse` со счётчиками |
+| `tests/couriers/test_shift.py` | +TestGetShift (off до старта, free со заказами, 401/403), счётчики в start/end |
+
+## 4. Убраны мёртвые заглушки accept/location
+
+`POST /v1/couriers/orders/{id}/accept` и `POST /v1/couriers/location` были
+OpenAPI-заглушками и не несли логики: accept не входит в статус-машину
+(первый статус курьера — «Забран», кнопки «принять» в мобильном ТЗ нет),
+location — зона ответственности tracking (`POST /v1/tracking/points`,
+ingest/public_api). Роуты удалены, `UpdateLocationRequest` — тоже;
+`mobile/src/shared/api/index.ts` эти пути не вызывает (schema.ts
+перегенерируется из core.json). core.json: 26 путей (было 27), мёртвых
+заглушек в `/v1/couriers/*` больше нет.
+
+## Итоги
+
+- Тесты: core **301 passed** (было 280, +21), common 76 passed, dispatch
+  71 passed (контракт available не сломан — `degraded` опционален).
+- Миграция одна (0002), env-переменных новых нет, контракт событий не
+  менялся — метка `contract-change` не нужна.
+- core.json перегенерирован: 26 путей, /internal скрыт, версия 0.7.0.
+- Корневой `uv.lock` НЕ вложен (как и в прошлый PR): после поднятия версии
+  core в pyproject запустите в корне репо `uv lock` и закоммитете его в
+  этот PR, иначе CI-шаг `uv lock --check` красный.
+
+## Решения, которые стоит проверить на ревью
+
+15. **busy при `active_orders >= max_active_orders`** (не `>`): заполненный
+    лимит не оставляет слота под следующее назначение; `available` и так
+    исключает курьера при `active_orders < max`, здесь то же правило с
+    другой стороны.
+16. **off «заперт» для пересчёта** — назначение админом заказа off-курьеру
+    смену не открывает; «занятеть» уходящего со смены было бы сюрпризом для
+    мобильного экрана (он показывает «Не на смене» с активными заказами).
+17. **degraded не удаляет курьера из available** — состав кандидатов
+    считается из БД (одна транзакция), tracking — внешний сервис; удалять
+    из-за него — смешать источники данных в одном ответе. SelectCourier
+    всё равно требует свежую позицию, так что поведение dispatch идентично.
+18. **flush перед подсчётом слота** — сессия `autoflush=False`: без flush
+    release/статусы считали бы СТАРЫЙ набор активных заказов (заказ ещё в
+    сессии с назначенным курьером). flush не коммитит — атомарность
+    транзакции сохранена.
+19. **Миграция меняет только server_default** — админские правки лимита
+    (M5) и сид-данные переживают развёртывание; поднять/опустить лимит
+    всем — отдельное решение, не миграция.
