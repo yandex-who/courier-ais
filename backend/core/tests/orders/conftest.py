@@ -36,21 +36,63 @@ def user_id_of(tok):
 
 
 def seed_courier_profile(user_id, shift="free", max_active=10):
+    """Одобренный рабочий курьер.
+
+    После правки регистрации (репорт Паши) профиль создаётся при
+    регистрации, а пользователь — 'pending': обновляем уже существующий
+    профиль (смена/лимит) и включаем пользователя, как это делает админский
+    approve. Для легаси-пользователя без профиля — создаём (прежний путь).
+    """
+    from sqlalchemy import select
+
     from app.db.session import AsyncSessionLocal
     from app.db import models
     from common.enums import ShiftStatus
 
     async def run():
         async with AsyncSessionLocal() as s:
-            profile = models.Courier(
-                user_id=user_id,
-                shift_status=ShiftStatus(shift),
-                max_active_orders=max_active,
-            )
-            s.add(profile)
+            user = await s.get(models.User, user_id)
+            assert user is not None, "seed_courier_profile: user not found"
+            profile = (
+                await s.execute(
+                    select(models.Courier).where(models.Courier.user_id == user_id)
+                )
+            ).scalar_one_or_none()
+            if profile is None:
+                profile = models.Courier(user_id=user_id)
+                s.add(profile)
+            profile.shift_status = ShiftStatus(shift)
+            profile.max_active_orders = max_active
+            user.status = "active"
             await s.commit()
             await s.refresh(profile)
             return profile.id
+
+    return asyncio.run(run())
+
+
+def drop_courier_profile(user_id):
+    """Удалить профиль курьера — моделирует легаси-пользователя без
+    профиля (создан до правки регистрации) или отклонённую заявку.
+    Возвращает прежний id профиля (None — профиля и не было)."""
+    from sqlalchemy import delete, select
+
+    from app.db.session import AsyncSessionLocal
+    from app.db import models
+
+    async def run():
+        async with AsyncSessionLocal() as s:
+            pid = (
+                await s.execute(
+                    select(models.Courier.id).where(models.Courier.user_id == user_id)
+                )
+            ).scalar_one_or_none()
+            if pid is not None:
+                await s.execute(
+                    delete(models.Courier).where(models.Courier.user_id == user_id)
+                )
+                await s.commit()
+            return pid
 
     return asyncio.run(run())
 

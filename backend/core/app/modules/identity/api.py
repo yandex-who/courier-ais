@@ -40,7 +40,12 @@ def _get_service(db: AsyncSession = Depends(get_db_session)) -> IdentityService:
     summary="Регистрация пользователя",
     description="Создаёт нового пользователя и выдаёт пару JWT токенов. "
                 "Email строго local@domain.tld, пароль — минимум 12 символов, "
-                "буквы и цифры.",
+                "буквы и цифры. Клиент регистрируется сразу со `status='active'`; "
+                "курьер — со `status='pending'` («Ожидает подтверждения», план М1) "
+                "и профилем `core.couriers` (вне смены, лимит 10) одной "
+                "транзакцией. Курьер может войти и увидеть свой статус через "
+                "`/v1/auth/me`, но курьерские операции открываются только после "
+                "одобрения админом (`POST /v1/admin/couriers/{user_id}/approve`).",
 )
 async def register(
     req: RegisterRequest, service: IdentityService = Depends(_get_service)
