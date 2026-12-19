@@ -22,25 +22,55 @@ class AvailableCourierResponse(BaseModel):
     возвращается вовсе); active_orders — заказы в assigned/picked_up/
     in_transit; строка попадает в ответ только при active_orders <
     max_active_orders.
+
+    degraded (задача 10): True — у курьера нет СВЕЖИХ координат в tracking
+    (нет точки / TTL истёк / tracking недоступен). Курьер остаётся в списке
+    (недоступность tracking — не 500), но dispatch в SelectCourier его
+    отфильтрует: без свежего положения выбрать курьера нельзя. Поле
+    опционально для обратной совместимости: старый dispatch без поля
+    работает как раньше (gateways читает только 4 контрактных поля).
     """
     courier_id: int = Field(..., examples=[7])
     shift_status: ShiftStatus = Field(..., examples=[ShiftStatus.FREE])
     active_orders: int = Field(..., ge=0, examples=[1])
-    max_active_orders: int = Field(..., ge=1, examples=[3])
+    max_active_orders: int = Field(..., ge=1, examples=[10])
+    degraded: bool = Field(False, examples=[False])
 
 
 class StartShiftResponse(BaseModel):
-    """Ответ на запуск смены."""
+    """Ответ на запуск смены.
+
+    active_orders/max_active_orders — счётчик заказов из ответа для
+    мобильного экрана смены (план, блок Паши задача 6: «статус из ответа
+    API + счётчик заказов»): курьер видит, сколько ещё заказов может взять.
+    """
     courier_id: int = Field(..., examples=[12])
     shift_status: ShiftStatus = Field(ShiftStatus.FREE, examples=[ShiftStatus.FREE])
+    active_orders: int = Field(0, ge=0, examples=[0])
+    max_active_orders: int = Field(10, ge=1, examples=[10])
     started_at: datetime
 
 
 class EndShiftResponse(BaseModel):
-    """Ответ на завершение смены."""
+    """Ответ на завершение смены (счётчики — как в StartShiftResponse)."""
     courier_id: int = Field(..., examples=[12])
     shift_status: ShiftStatus = Field(ShiftStatus.OFF, examples=[ShiftStatus.OFF])
+    active_orders: int = Field(0, ge=0, examples=[2])
+    max_active_orders: int = Field(10, ge=1, examples=[10])
     ended_at: datetime
+
+
+class ShiftStatusResponse(BaseModel):
+    """GET /v1/couriers/shift — текущая смена для экрана переключателя.
+
+    Тот же набор полей, что и у start/end: мобильный экран рисует статус
+    и счётчик из одного и того же ответа (восстановление после старта
+    приложения — без «щёлкать смену, чтобы узнать состояние»).
+    """
+    courier_id: int = Field(..., examples=[12])
+    shift_status: ShiftStatus = Field(..., examples=[ShiftStatus.FREE])
+    active_orders: int = Field(..., ge=0, examples=[3])
+    max_active_orders: int = Field(..., ge=1, examples=[10])
 
 
 class CourierOrderResponse(BaseModel):
@@ -78,9 +108,3 @@ class UpdateOrderStatusRequest(BaseModel):
 class RefuseOrderRequest(BaseModel):
     """Курьер отказывается от заказа (до забора посылки)."""
     reason: str = Field(..., max_length=500, examples=["Сломалась машина"])
-
-
-class UpdateLocationRequest(BaseModel):
-    """Курьер передаёт свою геопозицию."""
-    lat: float = Field(..., ge=-90, le=90, examples=[59.9300])
-    lon: float = Field(..., ge=-180, le=180, examples=[30.3400])

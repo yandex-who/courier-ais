@@ -28,6 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import RABBITMQ_URL, validate_config
 from app.modules.orders.geocoder import close_geocoder
+from app.modules.couriers.positions import close_positions
 from app.modules.identity.api import router as identity_router
 from app.modules.identity.internal_api import router as identity_internal_router
 from app.modules.couriers.api import router as couriers_router
@@ -101,31 +102,35 @@ async def lifespan(app: FastAPI):
             log.info("OutboxRelay stopped")
     finally:
         await close_geocoder()
+        await close_positions()
 
 
 app = FastAPI(
     title="Курьерская АИС: Ядро",
-    version="0.6.0",
+    version="0.7.0",
     description=(
         "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, "
         "администрирование, отчётность.\n\n"
-        "Реальная логика (v0.6):\n"
+        "Реальная логика (v0.7):\n"
         "- identity: register/login/refresh/logout/me;\n"
         "- orders: создание (заказ + история + order.created одной транзакцией), "
         "карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт "
         "стоимости/ETA (/quote);\n"
         "- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, "
         "отказ курьера (order.released); события публикует OutboxRelay;\n"
-        "- смены курьеров: POST /v1/couriers/shift/start|end меняют shift_status "
-        "в БД и публикуют courier.shift_changed;\n"
+        "- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift "
+        "меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту "
+        "активных заказов (по умолчанию 10) при каждой мутации заказа, "
+        "публикуется courier.shift_changed;\n"
         "- внутренние ручки для dispatch/tracking/notify: couriers/available "
-        "(кандидаты автоназначения), assign с валидацией курьера и заказа "
-        "(200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, "
-        "users/{id}/contacts — скрыты из OpenAPI;\n"
+        "(кандидаты автоназначения + флаг degraded — нет свежих координат "
+        "из tracking, при недоступности tracking не 500), assign с валидацией "
+        "курьера и заказа (200/409/404, FOR UPDATE), pending, participant, "
+        "активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n"
         "- courier_user_id (users.id) во всех событиях с курьером и "
         "previous_courier_user_id в order.released — для notify.\n\n"
-        "Заглушки (помечены «(заглушка)»): геопозиция (tracking), "
-        "модули partners/admin/reports."
+        "Заглушки (помечены «(заглушка)»): модули partners/admin/reports. "
+        "Геопозиция курьера — сервис tracking (POST /v1/tracking/points)."
     ),
     lifespan=lifespan,
 )

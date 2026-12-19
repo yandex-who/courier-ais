@@ -122,7 +122,9 @@ class Courier(Base):
         _enum(ShiftStatus), nullable=False, default=ShiftStatus.OFF
     )
     vehicle_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
-    max_active_orders: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    # Лимит активных заказов (задача 9: «по умолчанию 10»). Смена free/busy
+    # пересчитывается по нему: shift_rules.resolve_shift_status.
+    max_active_orders: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     current_lat: Mapped[Optional[float]] = mapped_column(nullable=True)
     current_lon: Mapped[Optional[float]] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(
