@@ -40,6 +40,24 @@ from app.modules.orders.repository import OrderRepository
 from app.modules.orders.service import AccessDeniedError, OrderNotFoundError
 
 
+class ShiftConflictError(Exception):
+    """Смену нельзя закрыть с активными заказами (→ 409).
+
+    Тело — контракт 409-х ядра {code, current_status, reason} плюс счётчик
+    active_orders (сколько заказов мешают закрыть смену; приложение
+    показывает его на экране смены).
+    """
+
+    def __init__(self, shift_status: ShiftStatus, active_orders: int) -> None:
+        super().__init__(
+            f"Courier has {active_orders} active orders; deliver, refuse or "
+            f"reassign them before ending the shift"
+        )
+        self.code = "active_orders_exist"
+        self.current_status = shift_status
+        self.active_orders = active_orders
+
+
 class CourierService:
     """Заказы, назначенные курьеру, с проверкой профиля; смены и кандидаты."""
 
@@ -51,6 +69,15 @@ class CourierService:
     async def get_profile_id_by_user_id(self, user_id: int) -> int | None:
         """users.id → core.couriers.id. None — профиля нет (DB-fallback)."""
         return await self.couriers.get_profile_id_by_user_id(user_id)
+
+    async def get_user_status(self, user_id: int) -> str | None:
+        """users.status для guard-а курьерских роутов (см. api.get_current_courier).
+
+        Проверка прав делается по БД, а не по JWT: после approve админом
+        курьеру не нужно перелогиниваться (старый токен «не знает» про
+        одобрение, но users.status уже 'active').
+        """
+        return await self.couriers.get_user_status(user_id)
 
     async def get_assigned_order(self, order_id: int, courier_id: int) -> Order:
         """Карточка заказа, назначенного курьеру. Чужой/несуществующий → 404.
@@ -70,12 +97,20 @@ class CourierService:
     # Смены: shift_status в БД + courier.shift_changed одной транзакцией
     # ------------------------------------------------------------------
 
-    async def _set_shift(self, courier_id: int, target: ShiftStatus) -> Courier:
+    async def _set_shift(
+        self, courier_id: int, target: ShiftStatus, *, forbid_active_orders: bool = False
+    ) -> Courier:
         """Смена статуса под блокировкой профиля (SELECT ... FOR UPDATE).
 
         Статус не изменился — ничего не пишем и не публикуем (идемпотентно).
         Изменился — UPDATE и courier.shift_changed уходят одним коммитом:
         событие не может уехать без изменения (и наоборот).
+
+        forbid_active_orders=True (для shift/end, репорт Паши + ревью):
+        переход в off запрещён, пока у курьера есть активные заказы —
+        409 ShiftConflictError. Счёт заказов идёт под блокировкой профиля
+        (назначение /internal/orders/{id}/assign берёт тот же лок в первую
+        очередь — гонка «назначили между проверкой и закрытием» исключена).
         """
         profile = await self.couriers.get_profile_by_id_for_update(courier_id)
         if profile is None:
@@ -83,6 +118,11 @@ class CourierService:
             raise AccessDeniedError("Courier profile not found")
 
         if profile.shift_status != target:
+            if forbid_active_orders:
+                active_orders = await self.orders.count_active_by_courier(courier_id)
+                if active_orders > 0:
+                    raise ShiftConflictError(profile.shift_status, active_orders)
+
             profile.shift_status = target
             write_event(
                 self.session,
@@ -115,10 +155,19 @@ class CourierService:
     async def end_shift(self, courier_id: int) -> Courier:
         """shift/end: курьер вне смены (off) — автоназначение его не видит.
 
-        Назначенные заказы при этом остаются за курьером (их он продолжает
-        выполнять); new-назначения прекращаются.
+        Решение по репорту Паши (ревью просило 409): закрыть смену с
+        активными заказами (assigned/picked_up/in_transit) нельзя —
+        ShiftConflictError → 409 active_orders_exist, смена остаётся
+        free/busy, событие не публикуется. Сначала курьер довозит заказы
+        (или отказывается до забора, либо администратор переназначает),
+        затем закрывает смену. Кнопку в приложении при активных заказах
+        блокируют и так — контракт держит инвариант для любого клиента.
+        Повторный вызов в статусе off — 200 без изменений и без события
+        (идемпотентность).
         """
-        return await self._set_shift(courier_id, ShiftStatus.OFF)
+        return await self._set_shift(
+            courier_id, ShiftStatus.OFF, forbid_active_orders=True
+        )
 
     async def get_shift(self, courier_id: int) -> tuple[Courier, int]:
         """Текущая смена + счёт активных заказов (GET /v1/couriers/shift).

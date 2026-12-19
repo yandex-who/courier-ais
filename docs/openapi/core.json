@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Курьерская АИС: Ядро",
-    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.7):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена, расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту активных заказов (по умолчанию 10) при каждой мутации заказа, публикуется courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения + флаг degraded — нет свежих координат из tracking, при недоступности tracking не 500), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): модули partners/admin/reports. Геопозиция курьера — сервис tracking (POST /v1/tracking/points).",
-    "version": "0.7.0"
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.8):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена (клиент — своя до «Забран», админ — любая, кроме «Доставлен»), расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту активных заказов (по умолчанию 10) при каждой мутации заказа, публикуется courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения + флаг degraded — нет свежих координат из tracking, при недоступности tracking не 500), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- admin (M5): заявки курьеров и партнёров (approve/reject), блокировка/разблокировка (заказы «Назначен» возвращаются в «Создан»), ручное переназначение (auto_assign_disabled, ФТ-44), проблемные заказы, дашборд, поиск по номеру/телефону/адресу, история заказа;\n- reports (M6): агрегаты за период и CSV с UTF-8 BOM — только по не-тестовым заказам (НЭ8);\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): модуль partners (M4). Геопозиция курьера — сервис tracking (POST /v1/tracking/points).",
+    "version": "0.8.0"
   },
   "paths": {
     "/v1/auth/register": {
@@ -12,7 +12,7 @@
           "identity"
         ],
         "summary": "Регистрация пользователя",
-        "description": "Создаёт нового пользователя и выдаёт пару JWT токенов. Email строго local@domain.tld, пароль — минимум 12 символов, буквы и цифры.",
+        "description": "Создаёт нового пользователя и выдаёт пару JWT токенов. Email строго local@domain.tld, пароль — минимум 12 символов, буквы и цифры. Клиент регистрируется сразу со `status='active'`; курьер — со `status='pending'` («Ожидает подтверждения», план М1) и профилем `core.couriers` (вне смены, лимит 10) одной транзакцией. Курьер может войти и увидеть свой статус через `/v1/auth/me`, но курьерские операции открываются только после одобрения админом (`POST /v1/admin/couriers/{user_id}/approve`).",
         "operationId": "register_v1_auth_register_post",
         "requestBody": {
           "content": {
@@ -217,7 +217,7 @@
           "couriers"
         ],
         "summary": "Текущая смена курьера",
-        "description": "Статус смены (free/busy/off) и счётчик активных заказов —\nдля экрана переключателя смены (восстановление состояния после старта\nприложения без повторного «щелчка» сменой). Требуется Bearer JWT роли COURIER.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "description": "Статус смены (free/busy/off) и счётчик активных заказов —\nдля экрана переключателя смены (восстановление состояния после старта\nприложения без повторного «щелчка» сменой). Требуется Bearer JWT роли COURIER\nи одобренная заявка курьера.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,\nпрофиля нет или заявка не одобрена (users.status != 'active').",
         "operationId": "get_shift_v1_couriers_shift_get",
         "responses": {
           "200": {
@@ -241,11 +241,28 @@
             }
           },
           "403": {
-            "description": "Роль не COURIER или профиль курьера не найден",
+            "description": "Роль не COURIER, у курьера нет профиля в `core.couriers` или заявка не одобрена (`users.status != 'active'`)",
             "content": {
               "application/json": {
-                "example": {
-                  "detail": "Courier profile not found"
+                "examples": {
+                  "profile_not_found": {
+                    "summary": "Профиля нет (легаси-токен без профиля)",
+                    "value": {
+                      "detail": "Courier profile not found"
+                    }
+                  },
+                  "not_approved": {
+                    "summary": "Заявка ждёт одобрения админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: pending)"
+                    }
+                  },
+                  "blocked": {
+                    "summary": "Доступ закрыт админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: blocked)"
+                    }
+                  }
                 }
               }
             }
@@ -264,7 +281,7 @@
           "couriers"
         ],
         "summary": "Открыть смену",
-        "description": "Курьер выходит на смену: `shift_status` в БД меняется на\n`free`, публикуется `courier.shift_changed` (той же транзакцией). После этого\nкурьер виден в `/internal/couriers/available` для автоназначения, пока не\nзаполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без\nизменений и без события (идемпотентно). Если курьер вышел на смену с полным\nлимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных\nзаказов (мобильный экран показывает счётчик из этого же ответа).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "description": "Курьер выходит на смену: `shift_status` в БД меняется на\n`free`, публикуется `courier.shift_changed` (той же транзакцией). После этого\nкурьер виден в `/internal/couriers/available` для автоназначения, пока не\nзаполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без\nизменений и без события (идемпотентно). Если курьер вышел на смену с полным\nлимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных\nзаказов (мобильный экран показывает счётчик из этого же ответа).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,\nпрофиля нет или заявка не одобрена (users.status != 'active').",
         "operationId": "start_shift_v1_couriers_shift_start_post",
         "responses": {
           "200": {
@@ -288,11 +305,28 @@
             }
           },
           "403": {
-            "description": "Роль не COURIER или профиль курьера не найден",
+            "description": "Роль не COURIER, у курьера нет профиля в `core.couriers` или заявка не одобрена (`users.status != 'active'`)",
             "content": {
               "application/json": {
-                "example": {
-                  "detail": "Courier profile not found"
+                "examples": {
+                  "profile_not_found": {
+                    "summary": "Профиля нет (легаси-токен без профиля)",
+                    "value": {
+                      "detail": "Courier profile not found"
+                    }
+                  },
+                  "not_approved": {
+                    "summary": "Заявка ждёт одобрения админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: pending)"
+                    }
+                  },
+                  "blocked": {
+                    "summary": "Доступ закрыт админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: blocked)"
+                    }
+                  }
                 }
               }
             }
@@ -311,7 +345,7 @@
           "couriers"
         ],
         "summary": "Закрыть смену",
-        "description": "Курьер уходит со смены: `shift_status` в БД меняется на\n`off`, публикуется `courier.shift_changed` (той же транзакцией). Автоназначение\nперестаёт предлагать этому курьеру новые заказы (`/internal/couriers/available`\nего не возвращает); уже назначенные заказы остаются за ним. Повторный вызов в\nстатусе `off` — 200 без изменений и без события. Счётчик активных заказов в\nответе показывает, сколько заказов курьер ещё везёт (их нужно довезти).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "description": "Курьер уходит со смены: `shift_status` в БД меняется на\n`off`, публикуется `courier.shift_changed` (той же транзакцией).\nАвтоназначение перестаёт предлагать этому курьеру новые заказы\n(`/internal/couriers/available` его не возвращает).\n\n**Со сменой нельзя уйти с активными заказами** (`assigned` / `picked_up` /\n`in_transit`): 409 `active_orders_exist` — сначала довезти заказы (или\nотказаться до забора, либо администратор переназначает), затем закрыть\nсмену. Кнопку в приложении при активных заказах блокируют и так — контракт\nзащищает инвариант независимо от клиента. Повторный вызов в статусе `off`\n— 200 без изменений и без события (идемпотентность).\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,\nпрофиля нет или заявка не одобрена (users.status != 'active'), `409` —\nу курьера есть активные заказы.",
         "operationId": "end_shift_v1_couriers_shift_end_post",
         "responses": {
           "200": {
@@ -335,11 +369,41 @@
             }
           },
           "403": {
-            "description": "Роль не COURIER или профиль курьера не найден",
+            "description": "Роль не COURIER, у курьера нет профиля в `core.couriers` или заявка не одобрена (`users.status != 'active'`)",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "profile_not_found": {
+                    "summary": "Профиля нет (легаси-токен без профиля)",
+                    "value": {
+                      "detail": "Courier profile not found"
+                    }
+                  },
+                  "not_approved": {
+                    "summary": "Заявка ждёт одобрения админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: pending)"
+                    }
+                  },
+                  "blocked": {
+                    "summary": "Доступ закрыт админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: blocked)"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "У курьера есть активные заказы — смену закрывать нельзя, статус смены не меняется",
             "content": {
               "application/json": {
                 "example": {
-                  "detail": "Courier profile not found"
+                  "code": "active_orders_exist",
+                  "current_status": "busy",
+                  "reason": "Courier has 2 active orders; deliver, refuse or reassign them before ending the shift",
+                  "active_orders": 2
                 }
               }
             }
@@ -358,7 +422,7 @@
           "couriers"
         ],
         "summary": "Назначенные заказы курьера",
-        "description": "Активные заказы текущего курьера (assigned / picked_up / in_transit),\nновые сверху. Требуется Bearer JWT с ролью COURIER.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER\nили у курьера нет профиля в `core.couriers`.",
+        "description": "Активные заказы текущего курьера (assigned / picked_up / in_transit),\nновые сверху. Требуется Bearer JWT с ролью COURIER и одобренная заявка.\n\n**Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,\nпрофиля нет или заявка не одобрена (users.status != 'active').",
         "operationId": "list_courier_orders_v1_couriers_orders_get",
         "responses": {
           "200": {
@@ -382,11 +446,28 @@
             }
           },
           "403": {
-            "description": "Роль не COURIER или профиль курьера не найден",
+            "description": "Роль не COURIER, у курьера нет профиля в `core.couriers` или заявка не одобрена (`users.status != 'active'`)",
             "content": {
               "application/json": {
-                "example": {
-                  "detail": "Courier profile not found"
+                "examples": {
+                  "profile_not_found": {
+                    "summary": "Профиля нет (легаси-токен без профиля)",
+                    "value": {
+                      "detail": "Courier profile not found"
+                    }
+                  },
+                  "not_approved": {
+                    "summary": "Заявка ждёт одобрения админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: pending)"
+                    }
+                  },
+                  "blocked": {
+                    "summary": "Доступ закрыт админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: blocked)"
+                    }
+                  }
                 }
               }
             }
@@ -405,7 +486,7 @@
           "couriers"
         ],
         "summary": "Карточка заказа (только для назначенного курьера)",
-        "description": "Возвращает карточку заказа только если он назначен текущему курьеру.\nТребуется Bearer JWT с ролью COURIER.\n\n**Правила доступа:**\n- Курьер видит только заказы, назначенные его профилю. Профиль берётся из\n  claim `courier_id` JWT (ревью: STUB_COURIER_ID → TokenData.courier_id),\n  для старых токенов — из БД по `couriers.user_id`;\n- Статус не ограничивает чтение: карточка доступна и до забора, и в пути,\n  и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам\n  перестаёт быть видимым);\n- lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, недействителен или отозван\n- `403 Forbidden` — роль токена не COURIER, либо у курьера нет профиля в `core.couriers`\n- `404 Not Found` — заказ не существует или не назначен курьеру\n(существование чужих заказов не раскрываем)",
+        "description": "Возвращает карточку заказа только если он назначен текущему курьеру.\nТребуется Bearer JWT с ролью COURIER.\n\n**Правила доступа:**\n- Курьер видит только заказы, назначенные его профилю. Профиль берётся из\n  claim `courier_id` JWT (ревью: STUB_COURIER_ID → TokenData.courier_id),\n  для старых токенов — из БД по `couriers.user_id`;\n- Статус не ограничивает чтение: карточка доступна и до забора, и в пути,\n  и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам\n  перестаёт быть видимым);\n- lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, недействителен или отозван\n- `403 Forbidden` — роль токена не COURIER, у курьера нет профиля в\n`core.couriers`, либо заявка ещё не одобрена (users.status != 'active')\n- `404 Not Found` — заказ не существует или не назначен курьеру\n(существование чужих заказов не раскрываем)",
         "operationId": "get_courier_order_v1_couriers_orders__order_id__get",
         "security": [
           {
@@ -445,11 +526,28 @@
             }
           },
           "403": {
-            "description": "Роль не COURIER или профиль курьера не найден",
+            "description": "Роль не COURIER, у курьера нет профиля в `core.couriers` или заявка не одобрена (`users.status != 'active'`)",
             "content": {
               "application/json": {
-                "example": {
-                  "detail": "Courier profile not found"
+                "examples": {
+                  "profile_not_found": {
+                    "summary": "Профиля нет (легаси-токен без профиля)",
+                    "value": {
+                      "detail": "Courier profile not found"
+                    }
+                  },
+                  "not_approved": {
+                    "summary": "Заявка ждёт одобрения админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: pending)"
+                    }
+                  },
+                  "blocked": {
+                    "summary": "Доступ закрыт админом",
+                    "value": {
+                      "detail": "Courier not approved (user status: blocked)"
+                    }
+                  }
                 }
               }
             }
@@ -483,7 +581,7 @@
           "couriers"
         ],
         "summary": "Отказаться от заказа (до забора)",
-        "description": "Курьер отказывается от назначенного заказа с обязательным\nкомментарием: заказ возвращается в `created`, курьер сбрасывается\n(`ReleaseOrder`), публикуется `order.released` с previous_courier_id —\ndispatch переназначит. Отказ возможен только до «Забран» (после — 409).\n\n**Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,\n`404` — заказ не назначен курьеру, `409` — заказ уже «Забран»/в пути.",
+        "description": "Курьер отказывается от назначенного заказа с обязательным\nкомментарием: заказ возвращается в `created`, курьер сбрасывается\n(`ReleaseOrder`), публикуется `order.released` с previous_courier_id —\ndispatch переназначит. Отказ возможен только до «Забран» (после — 409).\n\n**Коды HTTP:** `401` — токен, `403` — роль не COURIER, профиля нет или\nзаявка не одобрена, `404` — заказ не назначен курьеру, `409` — заказ уже «Забран»/в пути.",
         "operationId": "refuse_order_v1_couriers_orders__order_id__refuse_post",
         "security": [
           {
@@ -553,7 +651,7 @@
           "couriers"
         ],
         "summary": "Обновить статус заказа курьером",
-        "description": "Курьер переводит СВОЙ заказ по статус-машине:\nPICKED_UP («Забран») → IN_TRANSIT («В пути») → DELIVERED («Доставлен»).\nПропуск перехода — 409; время фиксирует сервер; история — с инициатором\n«Курьер»; событие `order.status_changed` уходит в той же транзакции, что\nи изменение заказа.\n\n**Коды HTTP:** `401` — токен, `403` — профиль курьера не найден,\n`404` — заказ не назначен курьеру, `409` — недопустимый переход.",
+        "description": "Курьер переводит СВОЙ заказ по статус-машине:\nPICKED_UP («Забран») → IN_TRANSIT («В пути») → DELIVERED («Доставлен»).\nПропуск перехода — 409; время фиксирует сервер; история — с инициатором\n«Курьер»; событие `order.status_changed` уходит в той же транзакции, что\nи изменение заказа.\n\n**Коды HTTP:** `401` — токен, `403` — роль не COURIER, профиля нет или\nзаявка не одобрена, `404` — заказ не назначен курьеру, `409` — недопустимый переход.",
         "operationId": "update_order_status_v1_couriers_orders__order_id__status_post",
         "security": [
           {
@@ -1516,6 +1614,7 @@
           "admin"
         ],
         "summary": "Заявки курьеров на модерации",
+        "description": "Пользователи с ролью `courier`, зарегистрированные со статусом `pending`\n(«Ожидает подтверждения», план М1): регистрация сразу создаёт профиль в\n`core.couriers`, но до одобрения курьер не попадает на курьерские роуты\n(403), не виден в автоназначении и не может выйти на смену.\n\nЛегаси-заявки — созданные до этой правки (`active` без профиля) — тоже\nпоказываются, чтобы не потеряться при деплое; их approve создаёт профиль.\n\n`user_id` в ответе — идентификатор заявки: approve/reject принимают его.\nОтклонённые (`rejected`), заблокированные и уже одобренные в списке не\nпоказываются. Только роль `admin`.",
         "operationId": "list_pending_couriers_v1_admin_couriers_pending_get",
         "responses": {
           "200": {
@@ -1528,23 +1627,68 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
-    "/v1/admin/dashboard": {
-      "get": {
+    "/v1/admin/couriers/{user_id}/approve": {
+      "post": {
         "tags": [
           "admin"
         ],
-        "summary": "Сводка для дашборда",
-        "operationId": "dashboard_v1_admin_dashboard_get",
+        "summary": "Одобрить заявку курьера",
+        "description": "Одобряет заявку: `users.status` → `active`. Профиль `core.couriers`\nуже создан регистрацией («Не на смене», лимит 10) — после одобрения\nкурьер может войти, открыть смену и попадает в автоназначение.\nПерелогиниваться не нужно: права проверяются по БД.\n\nЛегаси-заявка (`active` без профиля, создана до правки регистрации):\napprove создаёт профиль (прежняя семантика).\n\n409 `already_approved` — уже одобрен; 409 `invalid_user_status` —\nзаявка отклонена или пользователь заблокирован; 409 `not_a_courier` —\nне курьер.",
+        "operationId": "approve_courier_v1_admin_couriers__user_id__approve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveCourierRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardResponse"
+                  "$ref": "#/components/schemas/CourierModerationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Пользователь не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1552,49 +1696,393 @@
         }
       }
     },
-    "/v1/reports/orders": {
-      "get": {
+    "/v1/admin/couriers/{user_id}/reject": {
+      "post": {
         "tags": [
-          "reports"
+          "admin"
         ],
-        "summary": "Отчёт по заказам за период",
-        "description": "Агрегированный отчёт по заказам за указанный период. Заглушка.",
-        "operationId": "orders_report_v1_reports_orders_get",
+        "summary": "Отклонить заявку курьера",
+        "description": "Ставит пользователю статус `rejected` и удаляет созданный регистрацией\nпрофиль: заявка исчезает из списка, повторный approve по ней невозможен\n(409 `invalid_user_status`). Причина обязательна — пишется в служебный\nлог. Одобренного курьера отклонить нельзя (409 `already_approved`) —\nего можно только заблокировать (`/users/{id}/block`).",
+        "operationId": "reject_courier_v1_admin_couriers__user_id__reject_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
-            "name": "date_from",
-            "in": "query",
+            "name": "user_id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string",
-              "examples": [
-                "2026-11-01"
-              ],
-              "title": "Date From"
-            }
-          },
-          {
-            "name": "date_to",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "examples": [
-                "2026-11-30"
-              ],
-              "title": "Date To"
+              "type": "integer",
+              "title": "User Id"
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectCourierRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Orders Report V1 Reports Orders Get"
+                  "$ref": "#/components/schemas/CourierModerationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Пользователь не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/partners/pending": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Заявки партнёров на модерации",
+        "description": "Партнёры со статусом `pending`. Approve переводит в `active` — модерация меняет только статус; выдача/переключение ключей — модуль partners (M4, задачи 14–15).",
+        "operationId": "list_pending_partners_v1_admin_partners_pending_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingPartnersListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/partners/{partner_id}/approve": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Одобрить заявку партнёра",
+        "description": "pending → active. 409 `invalid_partner_status` — не в pending.",
+        "operationId": "approve_partner_v1_admin_partners__partner_id__approve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "partner_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Partner Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePartnerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerModerationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Партнёр не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/partners/{partner_id}/reject": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Отклонить заявку партнёра",
+        "description": "pending → rejected. Причина обязательна (пишется в лог).",
+        "operationId": "reject_partner_v1_admin_partners__partner_id__reject_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "partner_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Partner Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectPartnerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerModerationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Партнёр не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/partners/{partner_id}/block": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Заблокировать партнёра",
+        "description": "active → blocked. Причина обязательна. Проверка X-API-Key заблокированного партнёра (403) появится в модуле partners (M4); модерация меняет только статус.",
+        "operationId": "block_partner_v1_admin_partners__partner_id__block_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "partner_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Partner Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockPartnerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerModerationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Партнёр не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/partners/{partner_id}/unblock": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Разблокировать партнёра",
+        "description": "blocked → active.",
+        "operationId": "unblock_partner_v1_admin_partners__partner_id__unblock_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "partner_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Partner Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePartnerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerModerationResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Партнёр не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/users/{user_id}/block": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Заблокировать пользователя",
+        "description": "Ставит `users.status = 'blocked'` (причина обязательна). Блокировка и\nснятие заказов — одной транзакцией:\n\n- курьеру с профилем его заказы в «Назначен» возвращаются в «Создан»\n  (`order.released`, initiator=admin) — notify шлёт клиентам «заказ снят с\n  курьера»; `released_orders` в ответе — id снятых заказов;\n- «Забран»/«В пути» остаются за курьером (посылка у него на руках);\n- автоназначение заблокированного не видит (фильтр «Активна» в\n  /internal/couriers/available);\n- админа заблокировать нельзя (409 `cannot_block_admin`);\n- повторная блокировка идемпотентна: 200, `released_orders` пуст.\n\nВход по старому токену останется рабочим до конца его TTL (см. CHANGES:\nблокировка не отзывает выданные токены — это зона identity).",
+        "operationId": "block_user_v1_admin_users__user_id__block_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockUserRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockUserResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Пользователь не найден"
+          },
+          "409": {
+            "description": "Админ либо пользователь не в статусе 'active'",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "cannot_block_admin",
+                  "reason": "Admin users cannot be blocked"
                 }
               }
             }
@@ -1608,6 +2096,495 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/admin/users/{user_id}/unblock": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Разблокировать пользователя",
+        "description": "blocked → active. Только из 'blocked': отклонённая заявка курьера ('rejected') разблокировкой не реанимируется (409 `invalid_user_status`) — модерация идёт через заявки.",
+        "operationId": "unblock_user_v1_admin_users__user_id__unblock_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnblockUserRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnblockUserResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Пользователь не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/orders/{order_id}/reassign": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Переназначить курьера вручную",
+        "description": "Ручное переназначение администратором — ОДНОЙ транзакцией:\n\n- `created` → назначение новому курью;\n- `assigned` → снятие старого (`order.released`, initiator=admin) +\n  назначение новому (`order.assigned`, initiator=admin);\n- после операции заказ получает `auto_assign_disabled=true` (ФТ-44):\n  очередь автоназначения его больше не трогает — курьер выбран админом.\n\nКурьер валидируется как в `/internal/orders/{id}/assign`: 404, если\nпрофиля нет; 409 `courier_off_shift` / `courier_limit_reached`; 409\n`same_courier` — «переназначить в себя»; 409 `order_not_reassignable` —\nстатус не `created`/`assigned` («Забран» и дальше снять нельзя).\nПричина обязательна: она уходит в журнал и событие `order.released`.",
+        "operationId": "reassign_order_v1_admin_orders__order_id__reassign_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReassignResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан или недействителен"
+          },
+          "403": {
+            "description": "Роль не admin"
+          },
+          "404": {
+            "description": "Заказ или курьер не найден",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Order not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Конфликт статуса заказа или курьера",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "courier_off_shift",
+                  "current_status": "assigned",
+                  "reason": "Courier is off shift"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/orders/problematic": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Проблемные заказы",
+        "description": "Заказы, требующие внимания диспетчера (не тестовые, НЭ8), с кодами причин\n(у одного заказа может быть несколько):\n\n- `no_courier` — «Создан» дольше PROBLEM_CREATED_MINUTES (15 по умолчанию,\n  env) без курьера;\n- `expected_at_overdue` — просрочено ожидаемое время доставки;\n- `no_courier_geo` — у назначенного курьера нет свежего положения в\n  tracking (TTL 60–120 с — фактически «> 10 минут не выходил в эфир»);\n  недоступность tracking — не 500: заказы в работе помечаются, диспетчер\n  видит и решает (как degraded у /internal/couriers/available).",
+        "operationId": "list_problematic_orders_v1_admin_orders_problematic_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblematicOrdersListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/orders": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Поиск заказов (номер/телефон/адрес)",
+        "description": "Поиск для админ-таблицы (задача 13): `q` ищет по номеру заказа (точное\nчисло), телефону получателя, телефону клиента и адресам забора/доставки\n(подстрока, без учёта регистра). Без `q` — список всех заказов; `status`\nуточняет фильтр; пагинация как у `GET /v1/orders`.\n\nТестовые заказы включаются намеренно: поиск — операционный инструмент,\nадминистратор должен находить любые заказы (в отчётах тестовых нет — НЭ8).",
+        "operationId": "search_orders_v1_admin_orders_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "7911"
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OrderStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "in_transit"
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/orders/{order_id}/history": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "История статусов заказа",
+        "description": "Журнал переходов статуса для карточки заказа в admin-web (AntD Timeline): статус, время, инициатор, причина. 404, если заказа нет.",
+        "operationId": "order_history_v1_admin_orders__order_id__history_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderHistoryResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/dashboard": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Сводка для дашборда",
+        "description": "Числа для главной страницы админ-панели. Все метрики заказов — только по\nне-тестовым (НЭ8), курьеры — только «Активные» (заблокированный не\nсчитается свободным).\n\n- `orders_active` — created+assigned+picked_up+in_transit;\n- `orders_in_transit` / `orders_delivered` — по статусу;\n- `couriers_free/busy/off` — по shift_status профилей;\n- `pending_moderation` — заявки курьеров (без профиля) + заявки партнёров;\n- `problematic_orders` — тот же расчёт, что у `/orders/problematic`;\n- `avg_delivery_minutes` — среднее «создание → Доставлен» по всем\n  доставленным (только «Доставлен», задача 13); `null`, если доставленных\n  ещё нет.",
+        "operationId": "dashboard_v1_admin_dashboard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/reports/orders": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Отчёт по заказам за период (агрегаты)",
+        "description": "Агрегированный отчёт по заказам, созданным в периоде (`date_to`\nвключается целиком). Только не-тестовые заказы (НЭ8: тестовый ключ —\nпроверки интеграции, в отчёты они не попадают).\n\n- `by_status` — заказы по каждому статусу;\n- `in_progress` — created+assigned+picked_up+in_transit;\n- `avg_delivery_minutes` — среднее «создание → Доставлен» по доставленным\n  (`null`, если доставленных в периоде нет; отменённые не учитываются).\n\nКоды: `401` — нет токена; `403` — роль не admin; `422` — кривой период\n(from > to или длиннее REPORTS_MAX_PERIOD_DAYS).",
+        "operationId": "orders_report_v1_reports_orders_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "examples": [
+                "2026-11-01"
+              ],
+              "title": "Date From"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "examples": [
+                "2026-11-30"
+              ],
+              "title": "Date To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrdersReportResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reports/orders/csv": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Выгрузка заказов за период (CSV, UTF-8 BOM)",
+        "description": "Построчная выгрузка: каждая строка — один заказ периода (номер, даты,\nстатус, время доставки — только для доставленных, получатель, адреса,\nцена, источник). Тестовых заказов в выгрузке нет (НЭ8).\n\nФормат: UTF-8 с BOM, разделитель `;`, русские заголовки — файл открывается\nв русском Excel без настройки импорта. Имя файла — в `Content-Disposition`\n(кнопка «Скачать CSV» берёт его оттуда).",
+        "operationId": "orders_csv_v1_reports_orders_csv_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "examples": [
+                "2026-11-01"
+              ],
+              "title": "Date From"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "examples": [
+                "2026-11-30"
+              ],
+              "title": "Date To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV-файл (text/csv; charset=utf-8)",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"orders_report_..._.csv\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена"
+          },
+          "403": {
+            "description": "Роль не admin"
+          },
+          "422": {
+            "description": "Кривой период"
           }
         }
       }
@@ -1744,6 +2721,252 @@
         "title": "AddressInput",
         "description": "Адрес в запросе (форма заказа/расчёта/правки).\n\n`text` обязателен; `lat`/`lon` можно не передавать — тогда core\nгеокодирует адрес через dispatch (POST /internal/routing/geocode) до\nзаписи заказа. Если координаты пришли (карта, старый клиент, тесты) —\nиспользуются как есть, геокодер не вызывается. Передавать только одну\nкоординату из пары нельзя (422)."
       },
+      "AdminOrderListItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              1050
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "in_transit"
+            ]
+          },
+          "courier_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "recipient_name": {
+            "type": "string",
+            "title": "Recipient Name",
+            "examples": [
+              "Анна Петрова"
+            ]
+          },
+          "recipient_phone": {
+            "type": "string",
+            "title": "Recipient Phone",
+            "examples": [
+              "+79112345678"
+            ]
+          },
+          "dropoff_text": {
+            "type": "string",
+            "title": "Dropoff Text",
+            "examples": [
+              "Невский пр., д. 28"
+            ]
+          },
+          "is_test": {
+            "type": "boolean",
+            "title": "Is Test",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
+          "price_rub": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Price Rub",
+            "examples": [
+              259.0
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "recipient_name",
+          "recipient_phone",
+          "dropoff_text",
+          "price_rub",
+          "created_at"
+        ],
+        "title": "AdminOrderListItem",
+        "description": "Строка админ-таблицы заказов (поиск по номеру/телефону/адресу).\n\nТестовые заказы включаются намеренно: поиск — операционный инструмент,\nадминистратор должен находить любые заказы (в отчётах тестовых нет — НЭ8)."
+      },
+      "AdminOrderListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminOrderListItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              1
+            ]
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page",
+            "default": 1,
+            "examples": [
+              1
+            ]
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size",
+            "default": 20,
+            "examples": [
+              20
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "AdminOrderListResponse",
+        "description": "Результат поиска заказов (пагинация как в /v1/orders)."
+      },
+      "ApproveCourierRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "examples": [
+              "Проверен паспорт"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "ApproveCourierRequest",
+        "description": "Одобрение заявки курьера. note — служебный комментарий (в лог)."
+      },
+      "ApprovePartnerRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "examples": [
+              "Договор подписан"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "ApprovePartnerRequest",
+        "description": "Одобрение заявки партнёра. note — служебный комментарий (в лог)."
+      },
+      "BlockPartnerRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "examples": [
+              "Нарушение лимитов"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "BlockPartnerRequest",
+        "description": "Блокировка партнёра: причина обязательна (X-API-Key начнёт получать 403,\nкак только модуль partners реализует проверку ключа по БД — M4)."
+      },
+      "BlockUserRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "examples": [
+              "Нарушение правил"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "BlockUserRequest",
+        "description": "Блокировка пользователя: причина обязательна.\n\nДля курьера с профилем — его заказы в «Назначен» возвращаются в\n«Создан» (order.released, notify шлёт клиентам «заказ снят с курьера»)."
+      },
+      "BlockUserResponse": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id",
+            "examples": [
+              42
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "blocked",
+            "examples": [
+              "blocked"
+            ]
+          },
+          "released_orders": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Released Orders",
+            "examples": [
+              [
+                15,
+                16
+              ]
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "title": "BlockUserResponse",
+        "description": "Результат блокировки: released_orders — id заказов, снятых с курьера\n(пусто, если пользователь не курьер или назначенных не было)."
+      },
       "CancelOrderRequest": {
         "properties": {
           "reason": {
@@ -1762,6 +2985,55 @@
         ],
         "title": "CancelOrderRequest",
         "description": "Отмена заказа. Причина обязательна (план работ: «отмена с обязательной причиной»)."
+      },
+      "CourierModerationResponse": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id",
+            "examples": [
+              42
+            ]
+          },
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "examples": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "user_status": {
+            "type": "string",
+            "title": "User Status",
+            "examples": [
+              "active",
+              "rejected"
+            ]
+          },
+          "courier_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "action",
+          "user_status"
+        ],
+        "title": "CourierModerationResponse",
+        "description": "Результат модерации заявки курьера.\n\ncourier_id — созданный профиль (core.couriers.id) после approve;\nпри reject — None (профиля так и не появилось)."
       },
       "CourierOrderResponse": {
         "properties": {
@@ -1918,6 +3190,14 @@
               5
             ]
           },
+          "orders_delivered": {
+            "type": "integer",
+            "title": "Orders Delivered",
+            "default": 0,
+            "examples": [
+              120
+            ]
+          },
           "couriers_free": {
             "type": "integer",
             "title": "Couriers Free",
@@ -1958,6 +3238,20 @@
               1
             ]
           },
+          "avg_delivery_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Delivery Minutes",
+            "examples": [
+              42.5
+            ]
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -1969,7 +3263,7 @@
           "updated_at"
         ],
         "title": "DashboardResponse",
-        "description": "Сводка для дашборда администратора."
+        "description": "Сводка для дашборда администратора.\n\nВсе метрики — только по не-тестовым заказам (НЭ8) и «активным»\nпользователям-курьерам (заблокированные не считаются свободными).\navg_delivery_minutes — среднее время «создание → Доставлен» по всем\nдоставленным (не тестовым); None — доставленных ещё нет. Среднее —\nтолько по «Доставлен» (задача 13), отменённые не учитываются."
       },
       "EndShiftResponse": {
         "properties": {
@@ -2031,6 +3325,17 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "Initiator": {
+        "type": "string",
+        "enum": [
+          "client",
+          "courier",
+          "admin",
+          "partner",
+          "system"
+        ],
+        "title": "Initiator"
       },
       "LoginRequest": {
         "properties": {
@@ -2162,6 +3467,117 @@
         ],
         "title": "MeResponse",
         "description": "Профиль текущего пользователя.\n\nstatus и created_at добавлены по ревью: UI проверяет\n`user.status !== \"active\"` (заблокированные пользователи) и показывает\nдату регистрации (created_at)."
+      },
+      "OrderHistoryItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              33
+            ]
+          },
+          "from_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "examples": [
+              null
+            ]
+          },
+          "to_status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "created"
+            ]
+          },
+          "initiator": {
+            "$ref": "#/components/schemas/Initiator",
+            "examples": [
+              "client"
+            ]
+          },
+          "initiator_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initiator Id",
+            "examples": [
+              42
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "examples": [
+              "Передумал"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "to_status",
+          "initiator",
+          "created_at"
+        ],
+        "title": "OrderHistoryItem",
+        "description": "Один переход статуса заказа (AntD Timeline в admin-web)."
+      },
+      "OrderHistoryResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id",
+            "examples": [
+              15
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderHistoryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              3
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "items"
+        ],
+        "title": "OrderHistoryResponse",
+        "description": "История статусов заказа для карточки администратора."
       },
       "OrderListResponse": {
         "properties": {
@@ -2542,6 +3958,103 @@
         "title": "OrderTrackResponse",
         "description": "Текущее состояние заказа для отслеживания клиентом."
       },
+      "OrdersReportResponse": {
+        "properties": {
+          "date_from": {
+            "type": "string",
+            "format": "date",
+            "title": "Date From",
+            "examples": [
+              "2026-11-01"
+            ]
+          },
+          "date_to": {
+            "type": "string",
+            "format": "date",
+            "title": "Date To",
+            "examples": [
+              "2026-11-30"
+            ]
+          },
+          "total_orders": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Orders",
+            "default": 0,
+            "examples": [
+              128
+            ]
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Status",
+            "examples": [
+              {
+                "cancelled": 6,
+                "created": 2,
+                "delivered": 120
+              }
+            ]
+          },
+          "in_progress": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "In Progress",
+            "default": 0,
+            "examples": [
+              2
+            ]
+          },
+          "delivered": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Delivered",
+            "default": 0,
+            "examples": [
+              120
+            ]
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cancelled",
+            "default": 0,
+            "examples": [
+              6
+            ]
+          },
+          "avg_delivery_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Delivery Minutes",
+            "examples": [
+              42.5
+            ]
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date_from",
+          "date_to",
+          "generated_at"
+        ],
+        "title": "OrdersReportResponse",
+        "description": "Агрегированный отчёт по заказам за период.\n\n- by_status — число заказов по каждому статусу (созданные в периоде);\n- in_progress — created+assigned+picked_up+in_transit;\n- delivered / cancelled — из by_status для удобства фронта;\n- avg_delivery_minutes — среднее «создание → Доставлен» по\n  доставленным (только «Доставлен», план М6); null, если доставленных\n  в периоде нет."
+      },
       "Parcel": {
         "properties": {
           "weight_kg": {
@@ -2711,6 +4224,44 @@
         "title": "PartnerCancelRequest",
         "description": "Отмена заказа партнёром."
       },
+      "PartnerModerationResponse": {
+        "properties": {
+          "partner_id": {
+            "type": "integer",
+            "title": "Partner Id",
+            "examples": [
+              5
+            ]
+          },
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "examples": [
+              "approved",
+              "rejected",
+              "blocked",
+              "unblocked"
+            ]
+          },
+          "partner_status": {
+            "type": "string",
+            "title": "Partner Status",
+            "examples": [
+              "active",
+              "rejected",
+              "blocked"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "partner_id",
+          "action",
+          "partner_status"
+        ],
+        "title": "PartnerModerationResponse",
+        "description": "Результат модерации/блокировки партнёра."
+      },
       "PartnerOrderCreateRequest": {
         "properties": {
           "external_id": {
@@ -2808,13 +4359,6 @@
       },
       "PendingCourierResponse": {
         "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id",
-            "examples": [
-              12
-            ]
-          },
           "user_id": {
             "type": "integer",
             "title": "User Id",
@@ -2843,23 +4387,30 @@
               "peter@example.com"
             ]
           },
-          "applied_at": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "active",
+            "examples": [
+              "active"
+            ]
+          },
+          "created_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Applied At"
+            "title": "Created At"
           }
         },
         "type": "object",
         "required": [
-          "id",
           "user_id",
           "name",
           "phone",
           "email",
-          "applied_at"
+          "created_at"
         ],
         "title": "PendingCourierResponse",
-        "description": "Заявка курьера на модерации."
+        "description": "Заявка курьера на модерации.\n\nuser_id — идентификатор заявки (users.id): у курьера ещё нет профиля\nв core.couriers, approve/reject принимают именно это число.\ncreated_at — момент регистрации (он же момент подачи заявки)."
       },
       "PendingCouriersListResponse": {
         "properties": {
@@ -2875,7 +4426,7 @@
             "title": "Total",
             "default": 0,
             "examples": [
-              0
+              1
             ]
           }
         },
@@ -2885,6 +4436,195 @@
         ],
         "title": "PendingCouriersListResponse",
         "description": "Список заявок курьеров на модерации."
+      },
+      "PendingPartnerResponse": {
+        "properties": {
+          "partner_id": {
+            "type": "integer",
+            "title": "Partner Id",
+            "examples": [
+              5
+            ]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Магазин «Ромашка»"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "pending",
+            "examples": [
+              "pending"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "partner_id",
+          "name",
+          "created_at"
+        ],
+        "title": "PendingPartnerResponse",
+        "description": "Заявка партнёра на модерации (partners.status == 'pending')."
+      },
+      "PendingPartnersListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PendingPartnerResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              1
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "PendingPartnersListResponse",
+        "description": "Список заявок партнёров на модерации."
+      },
+      "ProblematicOrderResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              15
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "created"
+            ]
+          },
+          "courier_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "recipient_name": {
+            "type": "string",
+            "title": "Recipient Name",
+            "examples": [
+              "Анна Петрова"
+            ]
+          },
+          "dropoff_text": {
+            "type": "string",
+            "title": "Dropoff Text",
+            "examples": [
+              "Невский пр., д. 28"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "expected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected At"
+          },
+          "age_minutes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Age Minutes",
+            "examples": [
+              25
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons",
+            "examples": [
+              [
+                "no_courier"
+              ]
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "recipient_name",
+          "dropoff_text",
+          "created_at",
+          "age_minutes",
+          "reasons"
+        ],
+        "title": "ProblematicOrderResponse",
+        "description": "Заказ, требующий внимания диспетчера, с кодами причин.\n\nreasons — список кодов (может быть несколько):\n- no_courier        — «Создан» дольше PROBLEM_CREATED_MINUTES без курьера;\n- expected_at_overdue — просрочено ожидаемое время доставки;\n- no_courier_geo    — у назначенного курьера нет свежего положения\n                      в tracking (доставка стоит на месте или курьер\n                      «пропал»)."
+      },
+      "ProblematicOrdersListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProblematicOrderResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              1
+            ]
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "generated_at"
+        ],
+        "title": "ProblematicOrdersListResponse",
+        "description": "Список проблемных заказов (не тестовые, НЭ8)."
       },
       "QuoteRequest": {
         "properties": {
@@ -2906,6 +4646,88 @@
         ],
         "title": "QuoteRequest",
         "description": "Расчёт стоимости/ETA без создания заказа (предпросмотр в мобильной форме)."
+      },
+      "ReassignRequest": {
+        "properties": {
+          "new_courier_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "New Courier Id",
+            "examples": [
+              5
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "examples": [
+              "Курьер не выходит на связь"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "new_courier_id",
+          "reason"
+        ],
+        "title": "ReassignRequest",
+        "description": "Ручное переназначение администратором: новый курьер (core.couriers.id)\nи причина обязательны. После переназначения заказ получает\nauto_assign_disabled=true (ФТ-44) — автоназначение его больше не трогает."
+      },
+      "ReassignResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id",
+            "examples": [
+              15
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "default": "assigned",
+            "examples": [
+              "assigned"
+            ]
+          },
+          "courier_id": {
+            "type": "integer",
+            "title": "Courier Id",
+            "examples": [
+              5
+            ]
+          },
+          "previous_courier_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "auto_assign_disabled": {
+            "type": "boolean",
+            "title": "Auto Assign Disabled",
+            "default": true,
+            "examples": [
+              true
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "courier_id"
+        ],
+        "title": "ReassignResponse",
+        "description": "Результат переназначения.\n\nprevious_courier_id — курьер, с которого заказ сняли (None, если заказ\nбыл «Создан» и курьера не было). Статус после операции — assigned."
       },
       "Recipient": {
         "properties": {
@@ -3010,6 +4832,7 @@
           "password": {
             "type": "string",
             "title": "Password",
+            "description": "Минимум 8 символов (env PASSWORD_MIN_LENGTH), буквы и цифры",
             "examples": [
               "SuperPassword123"
             ]
@@ -3034,6 +4857,44 @@
         ],
         "title": "RegisterRequest",
         "description": "Регистрация нового пользователя."
+      },
+      "RejectCourierRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "examples": [
+              "Некорректные данные"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RejectCourierRequest",
+        "description": "Отклонение заявки курьера: причина обязательна (в лог + админ-панель)."
+      },
+      "RejectPartnerRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "examples": [
+              "Не указан ИНН"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RejectPartnerRequest",
+        "description": "Отклонение заявки партнёра: причина обязательна."
       },
       "ShiftStatus": {
         "type": "string",
@@ -3178,6 +5039,53 @@
         "title": "TokenResponse",
         "description": "Ответ с токенами.\n\nexpires_in — срок жизни access-токена в МИЛЛИСЕКУНДАХ (ревью: мобильный\nклиент ожидает это поле, чтобы отслеживать протухание и вовремя звать\n/refresh; в мобилках общепринято считать в мс).\nrefresh_expires_in — то же для refresh-токена."
       },
+      "UnblockUserRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "examples": [
+              "Разобрались"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "UnblockUserRequest",
+        "description": "Разблокировка пользователя. note — служебный комментарий (в лог)."
+      },
+      "UnblockUserResponse": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id",
+            "examples": [
+              42
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "active",
+            "examples": [
+              "active"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "title": "UnblockUserResponse",
+        "description": "Результат разблокировки: пользователь снова «Активна»."
+      },
       "UpdateOrderRequest": {
         "properties": {
           "pickup": {
@@ -3279,13 +5187,6 @@
           "type": {
             "type": "string",
             "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
           }
         },
         "type": "object",

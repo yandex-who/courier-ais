@@ -144,16 +144,28 @@ class TestCouriersAvailable:
         assert all(not p.startswith("/internal") for p in schema["paths"])
 
     def test_shift_end_removes_courier_from_available(self, client, seeded, positions):
-        """Живой цикл: курьер закрыл смену — автоназначение его не видит."""
+        """Живой цикл: курьер закрыл смену — автоназначение его не видит.
+
+        Новое правило (репорт Паши): с активным заказом смену закрыть
+        нельзя — 409 active_orders_exist (Иван). Сидор без заказов
+        закрывает смену свободно и выпадает из кандидатов."""
         from tests.orders.conftest import bearer
 
+        # У Ивана активный заказ: со смены не отпускает 409 — смена
+        # остаётся открытой, курьер всё ещё кандидат.
+        r409 = client.post("/v1/couriers/shift/end",
+                           headers=bearer(seeded["ivan"]["access_token"]))
+        assert r409.status_code == 409
+        assert r409.json()["code"] == "active_orders_exist"
+
+        # Сидор без активных заказов закрывает смену без конфликтов.
         r = client.post("/v1/couriers/shift/end",
-                        headers=bearer(seeded["ivan"]["access_token"]))
+                        headers=bearer(seeded["sidor"]["access_token"]))
         assert r.status_code == 200
 
         ids = [i["courier_id"] for i in client.get("/internal/couriers/available").json()]
-        assert seeded["ivan_profile"] not in ids
-        assert seeded["sidor_profile"] in ids
+        assert seeded["sidor_profile"] not in ids  # закрыл смену
+        assert seeded["ivan_profile"] in ids       # 409 смену не закрыл
 
 
 class TestAvailableDegraded:

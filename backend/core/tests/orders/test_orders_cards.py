@@ -50,14 +50,28 @@ def _seed_order(courier_profile_id, client_user_id, status):
 
 
 def _seed_courier_profile(user_id):
+    """Одобренный рабочий курьер: профиль уже создан регистрацией —
+    обновить его (free) и включить пользователя, как approve у админа."""
+    from sqlalchemy import select
+
     from app.db.session import AsyncSessionLocal
     from app.db import models
     from common.enums import ShiftStatus
 
     async def run():
         async with AsyncSessionLocal() as s:
-            profile = models.Courier(user_id=user_id, shift_status=ShiftStatus.FREE)
-            s.add(profile)
+            user = await s.get(models.User, user_id)
+            assert user is not None
+            profile = (
+                await s.execute(
+                    select(models.Courier).where(models.Courier.user_id == user_id)
+                )
+            ).scalar_one_or_none()
+            if profile is None:
+                profile = models.Courier(user_id=user_id)
+                s.add(profile)
+            profile.shift_status = ShiftStatus.FREE
+            user.status = "active"
             await s.commit()
             await s.refresh(profile)
             return profile.id
@@ -89,9 +103,9 @@ def seeded(client):
     petr_uid = uid(petr["access_token"])
     maria_uid = uid(maria["access_token"])
 
-    # Профиль только у Ивана и Петра. Профиль Ивана создан ПОСЛЕ выпуска
-    # его токена -> в access_token claim-а courier_id нет (DB-fallback).
-    # Пётр: профиль до повторного логина -> его токен несёт courier_id claim.
+    # После правки регистрации профиль core.couriers создаётся сразу с
+    # пользователем ('pending'); _seed_courier_profile включает обоих.
+    # Пётр перелогинивается — исходный сценарий claim-теста сохранён.
     ivan_profile = _seed_courier_profile(ivan_uid)
     petr_profile = _seed_courier_profile(petr_uid)
     petr2 = client.post("/v1/auth/login", json={
@@ -148,12 +162,15 @@ class TestCommonOrdersEndpoint:
         r = client.get(f"/v1/orders/{seeded['o1']}")
         assert r.status_code == 401
 
-    def test_courier_without_profile_403(self, client, seeded):
-        # Олег: courier без строки в core.couriers (регистрируем на месте).
+    def test_courier_not_participant_404(self, client, seeded):
+        # Олег — свежая заявка ('pending', профиль создан регистрацией):
+        # чужой заказ для него «не существует» (404 — существование чужих
+        # заказов не раскрываем). До правки регистрации курьер без профиля
+        # получал здесь 403; легаси-токен без профиля его получит и сейчас.
         oleg = _register(client, "Олег", "oleg@example.com", "+79117770003", "courier")
         r = client.get(f"/v1/orders/{seeded['o1']}",
                        headers=_bearer(oleg["access_token"]))
-        assert r.status_code == 403
+        assert r.status_code == 404
 
 
 class TestCourierClaim:
@@ -167,13 +184,25 @@ class TestCourierClaim:
                                algorithms=["HS256"])
         assert payload["courier_id"] == seeded["petr_profile"]
 
-    def test_ivan_token_without_claim_db_fallback(self, seeded):
+    def test_legacy_token_without_claim_db_fallback(self, client, seeded):
+        """Старый формат токена (без courier_id claim — выпущен до правки
+        регистрации, когда профиль не создавался): профиль резолвится из
+        БД по couriers.user_id — DB-fallback из ревью сохраняется."""
         import jwt as pyjwt
-        from app.config import JWT_SECRET
 
-        payload = pyjwt.decode(seeded["ivan"]["access_token"], JWT_SECRET,
-                               algorithms=["HS256"])
-        assert "courier_id" not in payload  # старый формат — DB-fallback
+        from app.config import ACCESS_TTL_MINUTES, JWT_SECRET
+        from common.security import create_access_token
+
+        ivan_uid = int(pyjwt.decode(seeded["ivan"]["access_token"], JWT_SECRET,
+                                    algorithms=["HS256"])["sub"])
+        legacy = create_access_token(ivan_uid, "courier", JWT_SECRET,
+                                     ttl_minutes=ACCESS_TTL_MINUTES)
+        assert "courier_id" not in pyjwt.decode(legacy, JWT_SECRET,
+                                                algorithms=["HS256"])
+
+        r = client.get(f"/v1/couriers/orders/{seeded['o1']}",
+                       headers=_bearer(legacy))
+        assert r.status_code == 200
 
     def test_courier_with_claim_reads_own_order(self, client, seeded):
         r = client.get(f"/v1/couriers/orders/{seeded['o2']}",
@@ -222,7 +251,10 @@ class TestCourierOrdersEndpoint:
         assert r.status_code == 401
 
     def test_courier_without_profile_403(self, client, seeded):
+        """Репорт Паши: неотклонённая заявка ('pending') на курьерские роуты
+        не попадает — 403 с причиной, отличной от «профиль не найден»."""
         oleg = _register(client, "Олег", "oleg2@example.com", "+79117770004", "courier")
         r = client.get("/v1/couriers/orders",
                        headers=_bearer(oleg["access_token"]))
         assert r.status_code == 403
+        assert "not approved" in r.json()["detail"]

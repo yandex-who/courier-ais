@@ -7,10 +7,13 @@ GET /v1/couriers/shift показывает текущую смену со сч�
 - изменение статуса в БД (а не только в ответе);
 - событие courier.shift_changed в outbox с контрактными полями;
 - идемпотентность: повторный вызов без смены статуса — 200 без события;
-- 403 для роли не courier и для курьера без профиля;
+- 403 для роли не courier, для курьера без профиля (легаси) и для
+  неотклонённой заявки ('pending' — репорт Паши: раньше все курьерские
+  запросы падали с малопонятным «Courier profile not found»);
+- shift/end с активными заказами — 409 active_orders_exist (ревью/
+  репорт Паши): смена не закрывается, пока заказы не закрыты;
 - счётчик active_orders в ответах start/end/GET (экран смены в мобилке);
-- пересчёт free→busy при заполнении лимита (задача 9: статус считается
-  по лимиту активных заказов, а не хранится ручным флагом).
+- пересчёт free→busy при заполнении лимита (задача 9).
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from common.event_models import CourierShiftChanged, EventEnvelope
 from tests.orders.conftest import (
     bearer,
     db_snapshot,
+    drop_courier_profile,
     register,
     seed_courier_profile,
     seed_order,
@@ -114,11 +118,39 @@ class TestStartShift:
         r = client.post("/v1/couriers/shift/start", headers=bearer(client_tok))
         assert r.status_code == 403
 
-    def test_no_profile_403(self, client, seeded):
-        no_profile = register(client, "Олег", "oleg@example.com",
-                              "+79117770003", "courier")["access_token"]
-        r = client.post("/v1/couriers/shift/start", headers=bearer(no_profile))
+    def test_pending_courier_403_not_approved(self, client, seeded):
+        """Репорт Паши: свежая заявка ('pending', профиль уже есть) на
+        курьерские роуты не попадает — 403 с точной причиной, а не
+        «Courier profile not found». Логин при этом разрешён (экран
+        «Заявка на рассмотрении» строится по /v1/auth/me)."""
+        novik = register(client, "Новик", "novik@example.com",
+                         "+79117777009", "courier")
+        me = client.get("/v1/auth/me", headers=bearer(novik["access_token"]))
+        assert me.json()["status"] == "pending"
+
+        r = client.post("/v1/couriers/shift/start",
+                        headers=bearer(novik["access_token"]))
         assert r.status_code == 403
+        detail = r.json()["detail"]
+        assert "not approved" in detail
+        assert "pending" in detail
+
+    def test_no_profile_403(self, client, seeded):
+        """Легаси-курьер без профиля (создан до правки регистрации) со
+        старым токеном (без courier_id claim): прежний 403 «Courier
+        profile not found» сохраняется — DB-fallback профиль не находит."""
+        from app.config import ACCESS_TTL_MINUTES, JWT_SECRET
+        from common.security import create_access_token
+
+        oleg = register(client, "Олег", "oleg@example.com",
+                       "+79117770003", "courier")["access_token"]
+        oleg_uid = user_id_of(oleg)
+        drop_courier_profile(oleg_uid)
+        legacy = create_access_token(oleg_uid, "courier", JWT_SECRET,
+                                     ttl_minutes=ACCESS_TTL_MINUTES)
+        r = client.post("/v1/couriers/shift/start", headers=bearer(legacy))
+        assert r.status_code == 403
+        assert r.json()["detail"] == "Courier profile not found"
 
     def test_no_token_401(self, client, seeded):
         r = client.post("/v1/couriers/shift/start")
@@ -143,20 +175,56 @@ class TestEndShift:
         events = _shift_events()
         assert [e.payload["payload"]["shift_status"] for e in events] == ["free", "off"]
 
-    def test_end_keeps_active_orders_counter(self, client, seeded):
-        """Уход со смены не сбрасывает активные заказы: счётчик в ответе
-        показывает, сколько заказов курьер ещё везёт (их надо довезти)."""
+    def test_end_with_active_orders_409(self, client, seeded):
+        """Ревью/репорт Паши: со сменой нельзя уйти с активными заказами —
+        409 active_orders_exist, смена не меняется, события нет.
+        Кнопку в приложении при этом блокируют и так — контракт защищает
+        инвариант для любого клиента."""
         maria = register(client, "Мария", "maria@example.com",
                          "+79117770001", "client")
+        client.post("/v1/couriers/shift/start",
+                    headers=bearer(seeded["courier"]["access_token"]))
         seed_order(client_id=user_id_of(maria["access_token"]),
                    courier_id=seeded["profile_id"], status="in_transit")
 
         r = client.post("/v1/couriers/shift/end",
                         headers=bearer(seeded["courier"]["access_token"]))
-        assert r.status_code == 200
+        assert r.status_code == 409, r.text
         body = r.json()
-        assert body["shift_status"] == ShiftStatus.OFF
+        assert body["code"] == "active_orders_exist"
+        assert body["current_status"] == ShiftStatus.FREE
         assert body["active_orders"] == 1
+        assert "1 active orders" in body["reason"]
+
+        # Смена НЕ закрылась, второго события (off) не появилось.
+        row = _courier_row(seeded["profile_id"])
+        assert row.shift_status == ShiftStatus.FREE
+        mine = [e for e in _shift_events()
+                if e.payload["payload"]["courier_id"] == seeded["profile_id"]]
+        assert [e.payload["payload"]["shift_status"] for e in mine] == ["free"]
+
+        # Заказ закрыт — теперь смену закрыть можно (200 off).
+        async def deliver():
+            from sqlalchemy import update
+
+            from app.db import models
+            from app.db.session import AsyncSessionLocal
+            from common.enums import OrderStatus
+
+            async with AsyncSessionLocal() as s:
+                await s.execute(
+                    update(models.Order)
+                    .where(models.Order.courier_id == seeded["profile_id"])
+                    .values(status=OrderStatus.DELIVERED)
+                )
+                await s.commit()
+
+        asyncio.run(deliver())
+        r2 = client.post("/v1/couriers/shift/end",
+                         headers=bearer(seeded["courier"]["access_token"]))
+        assert r2.status_code == 200
+        assert r2.json()["shift_status"] == ShiftStatus.OFF
+        assert _courier_row(seeded["profile_id"]).shift_status == ShiftStatus.OFF
 
     def test_idempotent_no_spam(self, client, seeded):
         seed_free = register(client, "Пётр", "petr@example.com",

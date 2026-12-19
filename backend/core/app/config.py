@@ -51,8 +51,11 @@ REVOCATION_REDIS_URL: str | None = os.environ.get("REVOCATION_REDIS_URL") or Non
 
 # --- Пароли ---------------------------------------------------------------
 
-# Минимальная длина пароля (OWASP Authentication Cheat Sheet: 8, мы строже — 12).
-PASSWORD_MIN_LENGTH: int = int(os.environ.get("PASSWORD_MIN_LENGTH", 12))
+# Минимальная длина пароля. Дефолт — 8, как в приложении и плане (репорт
+# Паши: сервер требовал 12 и отклонял пароли, которые мобильная zod-схема
+# считает валидными). env может ужесточить; ниже 8 нельзя — validate_config
+# не даст стартовать (OWASP Authentication Cheat Sheet: 8).
+PASSWORD_MIN_LENGTH: int = int(os.environ.get("PASSWORD_MIN_LENGTH", 8))
 
 
 # --- RabbitMQ (OutboxRelay) ----------------------------------------------
@@ -61,6 +64,22 @@ PASSWORD_MIN_LENGTH: int = int(os.environ.get("PASSWORD_MIN_LENGTH", 12))
 # обязателен: без него релей не запускается (события копятся в outbox_events
 # и уйдут при следующем старте с настроенным брокером) — сервис работает.
 RABBITMQ_URL: str | None = os.environ.get("RABBITMQ_URL") or None
+
+
+# --- M5: пороги «проблемных заказов» (задача 13 плана) -----------------
+
+# «Создан» дольше PROBLEM_CREATED_MINUTES без курьера — проблемный заказ
+# (план: 15 минут). Проверка «нет свежего гео курьера» порога не имеет:
+# свежесть определяет tracking (TTL 60–120 с у tracking:pos:{id}) —
+# «свежей точки нет» и есть «> 10 минут не выходил в эфир».
+PROBLEM_CREATED_MINUTES: int = int(os.environ.get("PROBLEM_CREATED_MINUTES", "15"))
+
+
+# --- M6: ограничение периода отчётов -------------------------------------
+
+# Отчёт/CSV за период длиннее REPORTS_MAX_PERIOD_DAYS — 422: выгрузка
+# «за всё» не должна вешать БД и браузер (админ может разбить на куски).
+REPORTS_MAX_PERIOD_DAYS: int = int(os.environ.get("REPORTS_MAX_PERIOD_DAYS", "366"))
 
 
 # --- Тарифы стоимости заказа (M3: база + за км × коэф. размера) -----------
@@ -104,6 +123,10 @@ def validate_config() -> None:
         raise ConfigError("REFRESH_TTL_MINUTES must be >= ACCESS_TTL_MINUTES")
     if PASSWORD_MIN_LENGTH < 8:
         raise ConfigError("PASSWORD_MIN_LENGTH must be >= 8 (OWASP minimum)")
+    if PROBLEM_CREATED_MINUTES < 1:
+        raise ConfigError("PROBLEM_CREATED_MINUTES must be >= 1")
+    if REPORTS_MAX_PERIOD_DAYS < 1:
+        raise ConfigError("REPORTS_MAX_PERIOD_DAYS must be >= 1")
     _validate_price_settings()
 
 

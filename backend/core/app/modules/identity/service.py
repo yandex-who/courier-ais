@@ -10,7 +10,10 @@
 - logout отзывает refresh-токен по jti до истечения его срока;
 - в токен курьера кладётся courier_id (id профиля в core.couriers),
   чтобы модулю couriers не нужен был маппинг users.id -> couriers.id
-  на каждый запрос (DB-fallback сохранён для старых токенов).
+  на каждый запрос (DB-fallback сохранён для старых токенов). Профиль
+  создаётся при регистрации (план М1: заявка курьера сразу с профилем
+  и статусом 'pending'), поэтому courier_id есть уже в токенах
+  регистрации;
 """
 from __future__ import annotations
 
@@ -90,7 +93,15 @@ class IdentityService:
     # ------------------------------------------------------------------
 
     async def register(self, req: RegisterRequest) -> TokenResponse:
-        """Регистрация нового пользователя."""
+        """Регистрация нового пользователя.
+
+        Клиент — сразу «Активна»; курьер — «Ожидает подтверждения»
+        (users.status='pending') и с профилем core.couriers одной
+        транзакцией (план М1). Логин для pending разрешён: приложение по
+        /v1/auth/me видит status='pending' и показывает экран «Заявка на
+        рассмотрении», а курьерские роуты до одобрения админом отвечают
+        403 (guard в couriers/api.get_current_courier).
+        """
         existing = await self.user_repo.get_user_by_email(req.email)
         if existing:
             raise IdentityError("User already exists")
