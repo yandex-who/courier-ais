@@ -1,5 +1,6 @@
 import React from "react";
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity } from "react-native";
+import { colors } from "../theme";
 
 type Props = {
   title: string;
@@ -19,8 +20,8 @@ export default function BigButton({ title, onPress, kind = "primary", disabled, 
       disabled={blocked}
       activeOpacity={0.7}
     >
-      {loading ? <ActivityIndicator color={kind === "secondary" ? "#222" : "#fff"} /> : (
-        <Text style={[s.text, kind === "secondary" && s.textDark]}>{title}</Text>
+      {loading ? <ActivityIndicator color={kind === "primary" ? colors.bg : colors.text} /> : (
+        <Text style={[s.text, kind !== "primary" && s.textDark]}>{title}</Text>
       )}
     </TouchableOpacity>
   );
@@ -28,10 +29,10 @@ export default function BigButton({ title, onPress, kind = "primary", disabled, 
 
 const s = StyleSheet.create({
   btn: { minHeight: 56, borderRadius: 12, alignItems: "center", justifyContent: "center", paddingHorizontal: 16 },
-  primary: { backgroundColor: "#2563eb" },
-  danger: { backgroundColor: "#dc2626" },
-  secondary: { backgroundColor: "#e5e7eb" },
+  primary: { backgroundColor: colors.text },
+  danger: { backgroundColor: colors.bg, borderWidth: 2, borderColor: colors.border },
+  secondary: { backgroundColor: colors.surface },
   blocked: { opacity: 0.5 },
-  text: { color: "#fff", fontSize: 18, fontWeight: "600" },
-  textDark: { color: "#222" },
+  text: { color: colors.bg, fontSize: 18, fontWeight: "600" },
+  textDark: { color: colors.text },
 });

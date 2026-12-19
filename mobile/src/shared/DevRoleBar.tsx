@@ -2,6 +2,7 @@ import React from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { DevView, useAuth } from "./auth";
 import { USE_MOCK } from "./config";
+import { colors } from "./theme";
 
 const VIEWS: { view: DevView; label: string }[] = [
   { view: "client", label: "Клиент" },
@@ -30,10 +31,10 @@ export default function DevRoleBar() {
 }
 
 const s = StyleSheet.create({
-  bar: { flexDirection: "row", alignItems: "center", gap: 6, padding: 8, paddingBottom: 20, backgroundColor: "#222" },
+  bar: { flexDirection: "row", alignItems: "center", gap: 6, padding: 8, paddingBottom: 20, backgroundColor: colors.text },
   hint: { color: "#aaa", fontSize: 12 },
   btn: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1, borderColor: "#666" },
-  btnOn: { backgroundColor: "#2563eb", borderColor: "#2563eb" },
+  btnOn: { backgroundColor: colors.bg, borderColor: colors.bg },
   text: { color: "#ddd", fontSize: 13 },
-  textOn: { color: "#fff", fontSize: 13 },
+  textOn: { color: colors.text, fontSize: 13 },
 });
