@@ -7,6 +7,7 @@ import { api } from "../shared/api";
 import BigButton from "../shared/components/BigButton";
 import OrdersListView from "../shared/components/OrdersListView";
 import { Row, toRow } from "../shared/domain";
+import { colors } from "../shared/theme";
 import { useHeader } from "../shared/useHeader";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
@@ -48,5 +49,5 @@ export default function OrdersScreen({ navigation }: Props) {
 const s = StyleSheet.create({
   root: { flex: 1 },
   list: { flex: 1 },
-  bar: { padding: 12, gap: 8, borderTopWidth: 1, borderColor: "#ddd" },
+  bar: { padding: 12, gap: 8, borderTopWidth: 1, borderColor: colors.line },
 });

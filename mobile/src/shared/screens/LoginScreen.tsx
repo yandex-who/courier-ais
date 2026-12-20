@@ -5,6 +5,7 @@ import { RootStackParamList } from "../../../App";
 import Field from "../components/Field";
 import { useAuth } from "../auth";
 import { fieldErrors, loginSchema } from "../validation";
+import { colors } from "../theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Login">;
 
@@ -38,14 +39,14 @@ export default function LoginScreen({ navigation }: Props) {
       <Field label="Email" keyboardType="email-address" value={email} onChangeText={setEmail} error={errors.email} />
       <Field label="Пароль" secureTextEntry value={password} onChangeText={setPassword} error={errors.password} />
       {formError ? <Text style={s.error}>{formError}</Text> : null}
-      {loading ? <ActivityIndicator /> : <Button title="Войти" onPress={onSubmit} />}
-      <Button title="Регистрация" onPress={() => navigation.navigate("Register")} disabled={loading} />
+      {loading ? <ActivityIndicator color={colors.text} /> : <Button color={colors.text} title="Войти" onPress={onSubmit} />}
+      <Button color={colors.text} title="Регистрация" onPress={() => navigation.navigate("Register")} disabled={loading} />
     </ScrollView>
   );
 }
 
 const s = StyleSheet.create({
   container: { flexGrow: 1, justifyContent: "center", padding: 24, gap: 12 },
-  notice: { color: "#8a5a00", backgroundColor: "#fff4d6", padding: 10, borderRadius: 8 },
-  error: { color: "crimson" },
+  notice: { color: colors.text, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, padding: 10, borderRadius: 8 },
+  error: { color: colors.text, fontWeight: "700" },
 });

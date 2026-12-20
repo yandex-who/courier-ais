@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Modal, StyleSheet, Text, TextInput, View } from "react-native";
 import { reasonSchema } from "../validation";
 import BigButton from "./BigButton";
+import { colors } from "../theme";
 
 type Props = {
   visible: boolean;
@@ -56,10 +57,10 @@ export default function ReasonModal({ visible, title, confirmLabel, busy, error:
 }
 
 const s = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "center", padding: 24 },
-  card: { backgroundColor: "#fff", borderRadius: 16, padding: 16, gap: 12 },
+  backdrop: { flex: 1, backgroundColor: colors.overlay, justifyContent: "center", padding: 24 },
+  card: { backgroundColor: colors.bg, borderRadius: 16, padding: 16, gap: 12 },
   title: { fontSize: 18, fontWeight: "700" },
-  input: { borderWidth: 1, borderColor: "#ccc", borderRadius: 8, padding: 12, minHeight: 80, textAlignVertical: "top" },
-  inputError: { borderColor: "crimson" },
-  error: { color: "crimson" },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 12, minHeight: 80, textAlignVertical: "top" },
+  inputError: { borderWidth: 2 },
+  error: { color: colors.text, fontWeight: "700" },
 });

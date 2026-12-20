@@ -1,5 +1,6 @@
 import React from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { colors } from "../theme";
 
 type Props<T extends string> = {
   label?: string;
@@ -31,10 +32,10 @@ export default function Segmented<T extends string>({ label, options, value, onC
 
 const s = StyleSheet.create({
   wrap: { gap: 4 },
-  label: { color: "#555", fontSize: 12 },
+  label: { color: colors.textMuted, fontSize: 12 },
   row: { flexDirection: "row", gap: 8 },
-  item: { flex: 1, padding: 12, borderWidth: 1, borderColor: "#ccc", borderRadius: 8, alignItems: "center" },
-  itemOn: { backgroundColor: "#111", borderColor: "#111" },
-  text: { color: "#111" },
-  textOn: { color: "#fff", fontWeight: "600" },
+  item: { flex: 1, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 8, alignItems: "center" },
+  itemOn: { backgroundColor: colors.text, borderColor: colors.text },
+  text: { color: colors.text },
+  textOn: { color: colors.bg, fontWeight: "600" },
 });

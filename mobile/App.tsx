@@ -15,6 +15,7 @@ import AdminNoticeScreen from "./src/shared/screens/AdminNoticeScreen";
 import OrderScreen from "./src/shared/screens/OrderScreen";
 import OrderFormScreen from "./src/client/OrderFormScreen";
 import NotificationsScreen from "./src/client/NotificationsScreen";
+import { colors, navTheme } from "./src/shared/theme";
 
 export type RootStackParamList = {
   Login: undefined;
@@ -38,7 +39,7 @@ function Routes() {
   if (status === "loading") {
     return (
       <View style={{ flex: 1, justifyContent: "center" }}>
-        <ActivityIndicator />
+        <ActivityIndicator color={colors.text} />
       </View>
     );
   }
@@ -73,7 +74,7 @@ function Routes() {
 export default function App() {
   return (
     <AuthProvider>
-      <NavigationContainer>
+      <NavigationContainer theme={navTheme}>
         <Routes />
       </NavigationContainer>
     </AuthProvider>

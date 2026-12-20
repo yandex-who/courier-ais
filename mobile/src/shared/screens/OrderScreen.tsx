@@ -9,6 +9,7 @@ import BigButton from "../components/BigButton";
 import InfoRow from "../components/InfoRow";
 import ReasonModal from "../components/ReasonModal";
 import { CHANGEABLE_STATUSES, fmtDate, fmtRub, STATUS_LABEL } from "../domain";
+import { colors } from "../theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Order">;
 
@@ -85,11 +86,11 @@ export default function OrderScreen({ navigation, route }: Props) {
     return (
       <View style={s.center}>
         <Text>{error}</Text>
-        <Button title="Повторить" onPress={() => void load()} />
+        <Button color={colors.text} title="Повторить" onPress={() => void load()} />
       </View>
     );
   }
-  if (!order) return <ActivityIndicator style={{ marginTop: 40 }} />;
+  if (!order) return <ActivityIndicator color={colors.text} style={{ marginTop: 40 }} />;
 
   const canChange = CHANGEABLE_STATUSES.includes(order.status); // после «Забран» кнопок нет вообще
 
@@ -144,5 +145,5 @@ const s = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   title: { fontSize: 20, fontWeight: "700" },
   actions: { gap: 12, marginTop: 8 },
-  error: { color: "crimson", fontWeight: "600" },
+  error: { color: colors.text, fontWeight: "600" },
 });

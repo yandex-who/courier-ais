@@ -11,6 +11,7 @@ import BigButton from "../shared/components/BigButton";
 import Field from "../shared/components/Field";
 import Segmented from "../shared/components/Segmented";
 import { fmtRub, SIZE_LABEL } from "../shared/domain";
+import { colors } from "../shared/theme";
 import { orderFormSchema, parseWeight } from "../shared/validation";
 
 type Props = NativeStackScreenProps<RootStackParamList, "OrderForm">;
@@ -232,7 +233,7 @@ export default function OrderFormScreen({ navigation, route }: Props) {
         render={({ field }) => (
           <View style={s.switchRow}>
             <Text>Хрупкое</Text>
-            <Switch value={field.value} onValueChange={field.onChange} trackColor={{ false: "#ccc", true: "#111" }} thumbColor="#fff" />
+            <Switch value={field.value} onValueChange={field.onChange} trackColor={{ false: colors.line, true: colors.text }} thumbColor={colors.bg} />
           </View>
         )}
       />
@@ -277,8 +278,8 @@ const s = StyleSheet.create({
   container: { padding: 16, gap: 12 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   switchRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 4 },
-  quote: { borderWidth: 1, borderColor: "#ddd", borderRadius: 12, padding: 14, gap: 4, alignItems: "center", minHeight: 64, justifyContent: "center" },
+  quote: { borderWidth: 1, borderColor: colors.line, borderRadius: 12, padding: 14, gap: 4, alignItems: "center", minHeight: 64, justifyContent: "center" },
   quotePrice: { fontSize: 24, fontWeight: "700" },
-  quoteHint: { color: "#666", textAlign: "center" },
-  error: { color: "crimson", fontWeight: "600" },
+  quoteHint: { color: colors.textMuted, textAlign: "center" },
+  error: { color: colors.text, fontWeight: "700" },
 });

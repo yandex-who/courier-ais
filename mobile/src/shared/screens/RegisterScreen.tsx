@@ -6,6 +6,7 @@ import { api } from "../api";
 import Field from "../components/Field";
 import { useAuth } from "../auth";
 import { fieldErrors, registerSchema } from "../validation";
+import { colors } from "../theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Register">;
 type FormRole = "client" | "courier";
@@ -62,7 +63,7 @@ export default function RegisterScreen(_: Props) {
       <Field label="Телефон" keyboardType="phone-pad" value={phone} onChangeText={setPhone} error={errors.phone} />
       <Field label="Пароль (от 8 символов)" secureTextEntry value={password} onChangeText={setPassword} error={errors.password} />
       {formError ? <Text style={s.error}>{formError}</Text> : null}
-      {loading ? <ActivityIndicator /> : <Button title="Зарегистрироваться" onPress={onSubmit} />}
+      {loading ? <ActivityIndicator color={colors.text} /> : <Button color={colors.text} title="Зарегистрироваться" onPress={onSubmit} />}
     </ScrollView>
   );
 }
@@ -70,9 +71,9 @@ export default function RegisterScreen(_: Props) {
 const s = StyleSheet.create({
   container: { flexGrow: 1, justifyContent: "center", padding: 24, gap: 12 },
   title: { fontSize: 20, fontWeight: "700" },
-  error: { color: "crimson" },
+  error: { color: colors.text, fontWeight: "700" },
   roles: { flexDirection: "row", gap: 8 },
-  role: { flex: 1, padding: 12, borderWidth: 1, borderColor: "#ccc", borderRadius: 8, alignItems: "center" },
-  roleOn: { backgroundColor: "#2563eb", borderColor: "#2563eb" },
-  roleTextOn: { color: "#fff" },
+  role: { flex: 1, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 8, alignItems: "center" },
+  roleOn: { backgroundColor: colors.text, borderColor: colors.text },
+  roleTextOn: { color: colors.bg },
 });

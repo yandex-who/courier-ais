@@ -4,6 +4,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../App";
 import { api, NotifySchemas } from "../shared/api";
+import { colors } from "../shared/theme";
 import { fmtDate, notificationTitle } from "../shared/domain";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Notifications">;
@@ -121,14 +122,14 @@ export default function NotificationsScreen({ navigation }: Props) {
 
 const s = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
-  empty: { textAlign: "center", marginTop: 40, color: "#666" },
-  banner: { padding: 12, color: "crimson", fontWeight: "600" },
+  empty: { textAlign: "center", marginTop: 40, color: colors.textMuted },
+  banner: { padding: 12, color: colors.text, fontWeight: "700" },
   more: { padding: 16 },
-  item: { flexDirection: "row", gap: 12, padding: 16, borderBottomWidth: 1, borderColor: "#eee" },
-  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: "#111", marginTop: 6 },
+  item: { flexDirection: "row", gap: 12, padding: 16, borderBottomWidth: 1, borderColor: colors.line },
+  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.text, marginTop: 6 },
   dotOff: { backgroundColor: "transparent" },
   body: { flex: 1, gap: 2 },
   title: { fontSize: 16 },
   bold: { fontWeight: "700" },
-  time: { color: "#777", fontSize: 12 },
+  time: { color: colors.textFaint, fontSize: 12 },
 });
