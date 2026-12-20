@@ -36,6 +36,7 @@ from app.modules.couriers.internal_api import router as couriers_internal_router
 from app.modules.orders.api import router as orders_router
 from app.modules.orders.internal_api import router as orders_internal_router
 from app.modules.partners.api import router as partners_router
+from app.modules.partners.internal_api import router as partners_internal_router
 from app.modules.admin.api import router as admin_router
 from app.modules.reports.api import router as reports_router
 
@@ -107,7 +108,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Курьерская АИС: Ядро",
-    version="0.10.0",
+    version="0.10.1",
     description=(
         "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, "
         "администрирование, отчётность.\n\n"
@@ -168,6 +169,7 @@ app.include_router(couriers_internal_router)  # /internal/couriers/available —
 app.include_router(orders_router)
 app.include_router(orders_internal_router)   # /internal/* — скрыт из OpenAPI
 app.include_router(partners_router)
+app.include_router(partners_internal_router)  # /internal/partners/{id}/webhook — скрыт из OpenAPI (контракт notify)
 app.include_router(admin_router)
 app.include_router(reports_router)
 

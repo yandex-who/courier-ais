@@ -3,7 +3,7 @@
   "info": {
     "title": "Курьерская АИС: Ядро",
     "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.10):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена (клиент — своя до «Забран», админ — любая, кроме «Доставлен»), расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту активных заказов (по умолчанию 10) при каждой мутации заказа, публикуется courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения + флаг degraded — нет свежих координат из tracking, при недоступности tracking не 500), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- admin (M5): заявки курьеров и партнёров (approve/reject), блокировка/разблокировка (заказы «Назначен» возвращаются в «Создан»), ручное переназначение (auto_assign_disabled, ФТ-44), проблемные заказы, дашборд, поиск по номеру/телефону/адресу, история заказа;\n- reports (M6): агрегаты за период и CSV с UTF-8 BOM — только по не-тестовым заказам (НЭ8);\n- partners (M4): регистрация (заявка pending + тестовый ключ, показывается один раз; в БД — sha256-хэш), создание заказа (идемпотентность по (partner_id, external_id): повтор — 200 с тем же заказом), пакетное создание до 50 с построчным результатом, статус/списки/отмена партнёром (до «Забран», Initiator.PARTNER), вебхук-url (только https) и склад, перевыпуск ключа атомарно; аутентификация по X-API-Key: заблокированный — 403, лимит ≈100 req/мин — 429; тестовый ключ (pk_test_*) → is_test=true — заказ не назначается курьерам и не попадает в отчёты (НЭ8);\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушек нет. Геопозиция курьера — сервис tracking (POST /v1/tracking/points).",
-    "version": "0.10.0"
+    "version": "0.10.1"
   },
   "paths": {
     "/v1/auth/register": {
@@ -1843,7 +1843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PartnerKeyResponse"
+                  "$ref": "#/components/schemas/PartnerWebhookUpdateResponse"
                 }
               }
             }
@@ -4908,6 +4908,53 @@
         "title": "PartnerStatusResponse",
         "description": "Статус заказа партнёра по external_id."
       },
+      "PartnerWebhookUpdateResponse": {
+        "properties": {
+          "partner_id": {
+            "type": "integer",
+            "title": "Partner Id",
+            "examples": [
+              5
+            ]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Магазин «Ромашка»"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "examples": [
+              "active"
+            ]
+          },
+          "webhook_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Url",
+            "examples": [
+              "https://shop.example.com/webhooks/delivery"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "partner_id",
+          "name",
+          "status"
+        ],
+        "title": "PartnerWebhookUpdateResponse",
+        "description": "Подтверждение обновления URL вебхука (PUT /v1/partners/webhook).\n\nРевью PR: раньше ручка отвечала PartnerKeyResponse с фиктивными\nстроками «(unchanged — shown once at issue)» вместо ключа/секрета.\nКлюч и секрет показываются РОВНО один раз (register/reissue) — здесь\nих нет вообще: только кто, в каком статусе и куда теперь шлёт notify."
+      },
       "PendingCourierResponse": {
         "properties": {
           "user_id": {
@@ -5788,6 +5835,13 @@
           "type": {
             "type": "string",
             "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
         },
         "type": "object",

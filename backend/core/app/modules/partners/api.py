@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import PARTNER_RATE_LIMIT
+from app.config import PARTNER_RATE_LIMIT, PARTNER_REGISTER_RATE_LIMIT
 from app.dependencies import get_db_session
 from app.modules.orders.geocoder import (
     DispatchGeocoder,
@@ -34,7 +34,11 @@ from app.modules.orders.geocoder import (
     GeocoderUnavailableError,
     get_geocoder,
 )
-from app.modules.partners.rate_limit import RateLimiter, create_rate_limiter
+from app.modules.partners.rate_limit import (
+    RateLimiter,
+    RegisterRateLimiter,
+    create_rate_limiter,
+)
 from app.modules.partners.repository import PartnerRepository
 from app.modules.partners.schemas import (
     PartnerBatchCreateRequest,
@@ -46,6 +50,7 @@ from app.modules.partners.schemas import (
     PartnerOrdersListResponse,
     PartnerRegisterRequest,
     PartnerStatusResponse,
+    PartnerWebhookUpdateResponse,
     ReissueKeyResponse,
     WarehouseUpdateRequest,
     WebhookUpdateRequest,
@@ -59,7 +64,11 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/partners", tags=["partners"])
 
 # Один лимитер на процесс: Redis (если настроен) или in-memory.
+# Недоступность Redis по ходу работы деградирует в memory (не 500).
 rate_limiter: RateLimiter = create_rate_limiter()
+
+# Throttling открытой регистрации: общий счётчик (ревью PR).
+register_rate_limiter: RegisterRateLimiter = RegisterRateLimiter()
 
 # Строковые статусы партнёра (словарь — app/db/models.py).
 _PARTNER_BLOCKED = "blocked"
@@ -119,6 +128,10 @@ async def get_current_partner_rate_limited(
 
     Лимит считается ПОСЛЕ аутентификации (иначе DoS чужим именем) и ДО
     бизнес-логики: даже невалидный запрос тела расходует квоту.
+
+    Ревью PR: решение «лимит до бизнес-логики» распространено на ВСЕ
+    аутентифицированные ручки партнёра (webhook/warehouse/reissue/
+    статусы), не только на заказы.
     """
     partner, raw_key = pair
     allowed = await rate_limiter.hit(partner.id)
@@ -187,6 +200,21 @@ async def register_partner(
     req: PartnerRegisterRequest,
     service: PartnerService = Depends(_get_service),
 ) -> PartnerKeyResponse:
+    # Throttling открытой ручки (ревью PR): до 10 заявок/мин на процесс —
+    # автопролив бессмысленного спама отсекается здесь, содержательный
+    # фильтр остаётся за модерацией (approve/reject, M5).
+    if not await register_rate_limiter.hit(0):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "rate_limit_exceeded",
+                "reason": (
+                    "Too many registration requests per minute "
+                    f"(> {PARTNER_REGISTER_RATE_LIMIT}); spam is also filtered "
+                    "by moderation"
+                ),
+            },
+        )
     try:
         partner, raw_key, webhook_secret = await service.register_partner(
             req.name, req.webhook_url
@@ -215,7 +243,7 @@ async def register_partner(
 """,
 )
 async def reissue_key(
-    pair: tuple[Partner, str] = Depends(get_current_partner),
+    pair: tuple[Partner, str] = Depends(get_current_partner_rate_limited),
     service: PartnerService = Depends(_get_service),
 ) -> ReissueKeyResponse:
     partner, _old_key = pair
@@ -429,23 +457,25 @@ async def cancel_partner_order(
 
 @router.put(
     "/webhook",
-    response_model=PartnerKeyResponse,
+    response_model=PartnerWebhookUpdateResponse,
     summary="Обновить URL вебхука",
     description="Только https. Сам секрет подписи не меняется — только URL, куда шлёт notify.",
 )
 async def update_webhook(
     req: WebhookUpdateRequest,
-    pair: tuple[Partner, str] = Depends(get_current_partner),
+    pair: tuple[Partner, str] = Depends(get_current_partner_rate_limited),
     service: PartnerService = Depends(_get_service),
-) -> PartnerKeyResponse:
+) -> PartnerWebhookUpdateResponse:
     partner, _raw_key = pair
     updated = await service.update_webhook(partner, req.webhook_url)
-    return PartnerKeyResponse(
+    # Ревью PR: никакого «фиктивного» ключа в ответе — ключ/секрет
+    # показываются один раз при выдаче; здесь — только подтверждение
+    # настройки (кто, статус, куда теперь шлёт notify).
+    return PartnerWebhookUpdateResponse(
         partner_id=updated.id,
         name=updated.name,
         status=updated.status,
-        api_key="(unchanged — shown once at issue)",
-        webhook_secret="(unchanged — shown once at issue)",
+        webhook_url=updated.webhook_url,
     )
 
 
@@ -455,7 +485,7 @@ async def update_webhook(
 )
 async def update_warehouse(
     req: WarehouseUpdateRequest,
-    pair: tuple[Partner, str] = Depends(get_current_partner),
+    pair: tuple[Partner, str] = Depends(get_current_partner_rate_limited),
     service: PartnerService = Depends(_get_service),
 ) -> dict:
     partner, _raw_key = pair

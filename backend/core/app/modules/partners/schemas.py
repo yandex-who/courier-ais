@@ -94,6 +94,23 @@ class ReissueKeyResponse(PartnerKeyResponse):
     """
 
 
+class PartnerWebhookUpdateResponse(BaseModel):
+    """Подтверждение обновления URL вебхука (PUT /v1/partners/webhook).
+
+    Ревью PR: раньше ручка отвечала PartnerKeyResponse с фиктивными
+    строками «(unchanged — shown once at issue)» вместо ключа/секрета.
+    Ключ и секрет показываются РОВНО один раз (register/reissue) — здесь
+    их нет вообще: только кто, в каком статусе и куда теперь шлёт notify.
+    """
+
+    partner_id: int = Field(..., examples=[5])
+    name: str = Field(..., examples=["Магазин «Ромашка»"])
+    status: str = Field(..., examples=["active"])
+    webhook_url: str | None = Field(
+        None, examples=["https://shop.example.com/webhooks/delivery"]
+    )
+
+
 # =====================================================================
 # Создание заказов партнёром (задача 14)
 # =====================================================================

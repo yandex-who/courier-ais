@@ -12,21 +12,33 @@ TTL окна + запас. Окна фиксированные (не сколь�
 счётчики не переживают рестарт и не общаются между репликами — в проде
 с несколькими core обязан быть Redis.
 
-In-memory fallback синхронный (никакого Redis-клиента), но интерфейс
-async, как у RevocationStore: вызов из FastAPI-обработчика одинаков.
+Ревью PR: настроенный, но НЕДОСТУПНЫЙ Redis не должен ронять партнёрские
+ручки в 500 (обещан in-memory fallback). Ошибка Redis на hit() ловится:
+лимитер временно работает в памяти (fail-open по доступности, лимит при
+этом продолжает действовать — не «открыто всё»), периодически пробуя
+вернуться к Redis (RETRY_SECONDS). Деградация видна в логах (warning
+один раз на переключение, не на каждый запрос).
 """
 from __future__ import annotations
 
 import logging
 import time
 
-from app.config import PARTNER_RATE_LIMIT, PARTNER_RATE_WINDOW_SECONDS, PARTNER_REDIS_URL
+from app.config import (
+    PARTNER_RATE_LIMIT,
+    PARTNER_RATE_WINDOW_SECONDS,
+    PARTNER_REDIS_URL,
+    PARTNER_REGISTER_RATE_LIMIT,
+)
 
 log = logging.getLogger(__name__)
 
 # Запас TTL поверх окна: ключ живёт чуть дольше окна, чтобы лежалые
 # счётчики исчезали сами (и не копились в Redis).
 _TTL_GRACE_SECONDS = 5
+
+# Как часто пробуем вернуть счётчик в Redis после деградации в память.
+_RETRY_REDIS_SECONDS = 30.0
 
 
 class RateLimiter:
@@ -38,14 +50,21 @@ class RateLimiter:
 
 
 class RedisRateLimiter(RateLimiter):
-    """Счётчик в Redis: INCR + EXPIRE в одном окне."""
+    """Счётчик в Redis: INCR + EXPIRE в одном окне.
+
+    Ошибка Redis на любом шаге — это деградация лимитера, не партнёра:
+    считаем in-memory до конца окна отказа и пробуем Redis снова.
+    """
 
     PREFIX = "partner:rl"
 
     def __init__(self, redis_client) -> None:
         self.redis = redis_client
+        self._memory = MemoryRateLimiter()
+        self._degraded_until = 0.0  # до какого момента работаем в памяти
+        self._degraded_logged = False
 
-    async def hit(self, partner_id: int) -> bool:
+    async def _redis_hit(self, partner_id: int) -> bool:
         window = int(time.time() // PARTNER_RATE_WINDOW_SECONDS)
         key = f"{self.PREFIX}:{partner_id}:{window}"
         count = await self.redis.incr(key)
@@ -54,6 +73,27 @@ class RedisRateLimiter(RateLimiter):
                 key, PARTNER_RATE_WINDOW_SECONDS + _TTL_GRACE_SECONDS
             )
         return count <= PARTNER_RATE_LIMIT
+
+    async def hit(self, partner_id: int) -> bool:
+        now = time.monotonic()
+        if now >= self._degraded_until:
+            try:
+                return await self._redis_hit(partner_id)
+            except Exception as e:
+                # Любая ошибка клиента (ConnectionError, TimeoutError, …) —
+                # в деградацию: 500-х на партнёрских ручках быть не должно.
+                self._degraded_until = now + _RETRY_REDIS_SECONDS
+                self._degraded_logged = False
+                log.warning(
+                    "partner rate limiter: redis unavailable (%s), "
+                    "in-memory fallback for %ss — 500s on partner endpoints "
+                    "are NOT expected",
+                    e, _RETRY_REDIS_SECONDS,
+                )
+        if not self._degraded_logged:
+            self._degraded_logged = True
+            log.warning("partner rate limiter: degraded to in-memory window")
+        return await self._memory.hit(partner_id)
 
 
 class MemoryRateLimiter(RateLimiter):
@@ -80,11 +120,34 @@ class MemoryRateLimiter(RateLimiter):
         return count <= PARTNER_RATE_LIMIT
 
 
+class RegisterRateLimiter(RateLimiter):
+    """Простое throttling открытой регистрации (ревью PR: ручка вообще
+    без ограничений). Один общий счётчик (не на партнёра — партнёра ещё
+    нет): IP не используем (за NAT'ом все «один»), отдельный маленький
+    лимит PARTNER_REGISTER_RATE_LIMIT запросов/мин на процесс. Спам-заявки
+    как и раньше отсеет модерация — это защита от бессмысленного
+    автопролива ручки."""
+
+    def __init__(self) -> None:
+        self._counters: tuple[int, int] = (0, 0)
+
+    async def hit(self, partner_id: int) -> bool:
+        """partner_id игнорируется — счётчик общий на ручку register."""
+        window = int(time.time() // PARTNER_RATE_WINDOW_SECONDS)
+        count_window, count = self._counters
+        if count_window != window:
+            count_window, count = window, 0
+        count += 1
+        self._counters = (count_window, count)
+        return count <= PARTNER_REGISTER_RATE_LIMIT
+
+
 def create_rate_limiter(redis_url: str | None = None) -> RateLimiter:
     """Redis-лимитер, если URL задан и клиент импортируется; иначе in-memory.
 
     Ошибка подключения при старте — не fatal: падаем на in-memory с warning
-    (как RevocationStore), сервис остаётся рабочим.
+    (как RevocationStore), сервис остаётся рабочим. Недоступность Redis ПО
+    ХОДУ работы ловит сам RedisRateLimiter.hit (см. класс).
     """
     url = redis_url or PARTNER_REDIS_URL
     if not url:

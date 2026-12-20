@@ -781,3 +781,97 @@ PARTNER_REDIS_URL=                # пусто → REVOCATION_REDIS_URL → in-m
   `/internal` как и раньше скрыт.
 - Миграция 0003 идёт и на чистой, и на существующей базе
   (`alembic upgrade head` в Dockerfile при старте).
+
+---
+
+# CHANGES — ревью PR partners: вебхуки, гонки, отмена, rate limiter (v0.10.0 → v0.10.1)
+
+Правка всех замечаний код-ревью ветки backend-partners-0.10.0.
+
+## 1. GET /internal/partners/{id}/webhook — вебхуки заработали
+
+Не было internal-ручки конфига вебхука: notify получал 404, трактовал как
+«партнёра нет» и молча пропускал вебхук — ни один вебхук партнёру не уходил.
+
+- `app/modules/partners/internal_api.py` (новый): `GET /internal/partners/{id}/webhook`
+  → `{"url": str|null, "secret": str}` — контракт notify
+  (`webhooks/partner_client.py`); 404 — только «партнёра нет»; `url=null` —
+  вебхук не настроен (пропуск доставки, не ретраи/DLQ). Скрыт из OpenAPI
+  (`include_in_schema=False`), без JWT, как остальные `/internal`.
+- `alembic/versions/0004_partner_webhook_backfill.py` (новый): легаси-строки
+  «webhook_url есть, webhook_secret NULL» получили бы от notify ошибку
+  конфигурации (ретраи/DLQ) — бэкфилл выдаёт секрет всем таким строкам
+  (64 hex на строку средствами ядра СУБД, без pgcrypto). Идемпотентен.
+
+## 2. Гонка идемпотентного создания — MissingGreenlet → 500
+
+`_insert_order` после `await self.session.rollback()` читал `partner.id`
+у истёкшего ORM-объекта → MissingGreenlet → 500 на идемпотентном повторе.
+`partner_id` теперь читается в локальную переменную ДО try; перечитывание
+существующего заказа идёт по ней. Тесты: прямой прогон IntegrityError-ветки
+(`test_service_integrity_branch_after_rollback_no_missing_greenlet`),
+повтор через API — 200, дубль в другой сессии отбивается индексом.
+
+## 3. Отмена назначенного партнёрского заказа
+
+`cancel_order`: событие `order.status_changed` собирается без
+`courier_user_id` (notify: recipients=0 — курьер не уведомлялся), смена
+курьера не пересчитывалась (busy «залипал» при лимите), правило отмены
+было продублировано руками. Теперь: `courier_user_id` в снимке (users.id
+назначенного курьера — как в `OrderService.cancel_order`), пересчёт
+free/busy той же транзакцией (`_recalc_courier_shift`), переход через
+статус-машину `transition(old, cancelled, Initiator.PARTNER)`.
+Тест: отмена assigned (courier_user_id в событии + busy→free).
+
+## 4. Rate limiter
+
+- Недоступный Redis ронял все партнёрские ручки в 500, хотя описан
+  in-memory fallback: `RedisRateLimiter.hit()` ловит ошибку клиента,
+  деградирует в memory-счётчик на 30 с (лимит продолжает действовать),
+  затем пробует Redis снова. Тесты: падающий Redis → bool (не исключение),
+  деградировавший лимитер ограничивает, восстановление после окна.
+- Лимит не висел на `PUT /webhook`, `PUT /warehouse`, `POST /key/reissue`:
+  все аутентифицированные ручки переведены на `get_current_partner_rate_limited`
+  («лимит до бизнес-логики» — на все ручки). Тест: 429 на настройки
+  после исчерпания квоты.
+- Открытая `POST /register` — без ограничения: простое throttling
+  `PARTNER_REGISTER_RATE_LIMIT` (10/мин на процесс, общий счётчик; спам
+  по-прежнему отсеивает модерация). Тест: 11-я заявка в минуту — 429.
+
+## 5. Контракт и документация
+
+- `security.py` ссылался на несуществующий `docs/internal-api.md` —
+  заменено на фактический источник (модуль notify + websocket.md);
+  ту же ссылку в `orders/internal_api.py` и миграции 0003 привёл к
+  фактическому источнику контракта.
+- `PUT /v1/partners/webhook` отвечал `PartnerKeyResponse` с фиктивными
+  строками «(unchanged — shown once at issue)» — теперь отдельная схема
+  `PartnerWebhookUpdateResponse` (partner_id, name, status, webhook_url),
+  без ключа/секрета вообще.
+
+## Изменённые файлы
+
+| Файл | Что изменило |
+|---|---|
+| `app/modules/partners/internal_api.py` | НОВЫЙ: internal-ручка конфига вебхука (контракт notify) |
+| `alembic/versions/0004_partner_webhook_backfill.py` | НОВЫЙ: бэкфилл webhook_secret для легаси-строк |
+| `app/modules/partners/service.py` | гонка: локальный `partner_id`; отмена: статус-машина + courier_user_id + `_recalc_courier_shift` |
+| `app/modules/partners/api.py` | лимит на все ручки (`get_current_partner_rate_limited`), throttle register, `PartnerWebhookUpdateResponse` на PUT webhook |
+| `app/modules/partners/rate_limit.py` | fallback memory при недоступном Redis (30 с, потом retry), `RegisterRateLimiter` |
+| `app/modules/partners/schemas.py` | + `PartnerWebhookUpdateResponse` |
+| `app/modules/partners/security.py` | докстринг без ссылки на docs/internal-api.md |
+| `app/modules/orders/internal_api.py` | докстринг: источник контрактов — common/events и потребители |
+| `app/config.py` | + `PARTNER_REGISTER_RATE_LIMIT` (10) + валидация |
+| `app/main.py` | include internal-роутера partners; версия 0.10.1 |
+| `pyproject.toml`, `uv.lock` | версия core 0.10.1 |
+| `docs/openapi/core.json` | перегенерирован: PartnerWebhookUpdateResponse; 44 пути, 71 схема |
+| `README.md` | internal-ручка вебхука, поведение отмены/лимитов, миграция 0004, 431 тест |
+| `tests/partners/test_partners_internal_webhook.py` | НОВЫЙ: контракт notify (url/secret, 404, url=null, скрыт из OpenAPI) |
+| `tests/partners/test_partners_race.py` | НОВЫЙ: IntegrityError-ветка без MissingGreenlet, повтор 200, дубль отбивается |
+| `tests/partners/test_partners_cancel_assigned.py` | НОВЫЙ: отмена assigned — courier_user_id в событии, busy→free |
+| `tests/partners/test_partners_rate_limit.py` | + Redis-fallback (падающий клиент), лимит на настройки, throttle register |
+| `tests/partners/conftest.py` | autouse-сброс register-throttle между тестами |
+
+- Тесты: core **431 passed** (было 416; +15 ревью-тестов), регрессий нет.
+- `core.json` перегенерирован (PUT webhook — PartnerWebhookUpdateResponse),
+  `/internal` по-прежнему скрыт.

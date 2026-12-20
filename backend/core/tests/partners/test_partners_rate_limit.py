@@ -1,14 +1,22 @@
-"""Лимит запросов партнёра (задача 14): ≈100 req/мин → 429.
+"""Лимит запросов партнёра (задача 14): ≈100 req/мин → 429 + ревью PR.
 
 Тесты работают с in-memory лимитером (Redis в тестах не поднимаем) —
 счётчик обнуляется фикстурой перед каждым тестом. Логика фиксированного
 окна одна и та же в Redis и memory реализациях, контракт 429 общий.
+
+Ревью PR (новые группы):
+- TestRedisLimiterFallback — настроенный, но недоступный Redis НЕ роняет
+  партнёрские ручки в 500 (обещан in-memory fallback): ошибка Redis
+  ловится, счётчик работает в памяти, лимит продолжает действовать;
+- TestRegisterThrottle — открытая регистрация под простым throttling.
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
-from app.config import PARTNER_RATE_LIMIT
+from app.config import PARTNER_RATE_LIMIT, PARTNER_REGISTER_RATE_LIMIT
 from app.modules.partners import rate_limit as rl_mod
 from tests.partners.conftest import (
     create_partner_order,
@@ -81,6 +89,36 @@ class TestRateLimit:
         # Текущее окно уже потратило 1 запрос (W-1) — лимит ещё не исчерпан.
         assert create_partner_order(client, key, "W-2").status_code == 201
 
+    def test_limit_covers_settings_endpoints_too(self, client, memory_limiter):
+        """Ревью PR: лимит висит на ВСЕХ аутентифицированных ручках
+        партнёра — настройки (webhook/warehouse) и перевыпуск тоже
+        расходуют квоту, не только заказы."""
+        body = register_partner(client, name="Магазин «Настройки»")
+        key = body["api_key"]
+        pid = body["partner_id"]
+        # Исчерпаем квоту любым способом.
+        for i in range(PARTNER_RATE_LIMIT):
+            r = create_partner_order(client, key, f"SET-{i}")
+            assert r.status_code in (201, 422), r.text
+
+        # Все «настройки» теперь 429 (лимит до бизнес-логики).
+        r = client.put(
+            "/v1/partners/webhook",
+            json={"webhook_url": "https://shop.example/hook"},
+            headers=partner_headers(key),
+        )
+        assert r.status_code == 429, r.text
+        r = client.post("/v1/partners/key/reissue", headers=partner_headers(key))
+        assert r.status_code == 429, r.text
+        # warehouse без ограничения? нет — тоже 429:
+        r = client.put(
+            "/v1/partners/warehouse",
+            json={"warehouse": {"text": "Склад", "lat": 59.92, "lon": 30.36}},
+            headers=partner_headers(key),
+        )
+        assert r.status_code == 429, r.text
+        assert pid  # partner создан (маркер для читаемости)
+
 
 class TestMemoryLimiterUnit:
     """Юнит-тесты in-memory лимитера без HTTP (та же логика, что в Redis)."""
@@ -101,3 +139,91 @@ class TestMemoryLimiterUnit:
         # Следующее окно — счётчик перезаписывается с нуля.
         limiter._counters[7] = (window + 1, PARTNER_RATE_LIMIT)
         assert await limiter.hit(7)  # window+1 != window → сброс
+
+
+class _BrokenRedis:
+    """Клиент Redis, который всегда падает (недоступный Redis)."""
+
+    async def incr(self, key):
+        raise ConnectionError("redis is down")
+
+    async def expire(self, key, ttl):
+        raise ConnectionError("redis is down")
+
+
+class TestRedisLimiterFallback:
+    """Ревью PR: недоступный Redis не должен давать 500 на партнёрских
+    запросах — fallback в memory с продолжающим действовать лимитом."""
+
+    async def test_broken_redis_does_not_raise(self):
+        """Ошибка Redis не вылетает наружу: счётчик переходит в memory."""
+        limiter = rl_mod.RedisRateLimiter(_BrokenRedis())
+        # Первый hit: попробует Redis, упадёт, деградирует в memory → True.
+        assert await limiter.hit(1) is True
+        # Пока окно деградации активно — memory-счётчик (Redis не зовётся).
+        assert await limiter.hit(1) is True
+
+    async def test_degraded_memory_enforces_limit(self):
+        """Деградировавший лимитер ПРОДОЛЖАЕТ ограничивать (не «всё открыто»):
+        в memory-окне лимит PARTNER_RATE_LIMIT действует как обычно."""
+        limiter = rl_mod.RedisRateLimiter(_BrokenRedis())
+        for _ in range(PARTNER_RATE_LIMIT):
+            assert await limiter.hit(7) is True
+        assert await limiter.hit(7) is False  # 429, а не 500 и не «всё можно»
+
+    async def test_redis_recovers_after_degradation_window(self):
+        """После окна деградации Redis зовётся снова (восстановление)."""
+        limiter = rl_mod.RedisRateLimiter(_BrokenRedis())
+        assert await limiter.hit(1) is True  # деградация зафиксирована
+
+        class _OkRedis:
+            counter = 0
+
+            async def incr(self, key):
+                _OkRedis.counter += 1
+                return _OkRedis.counter
+
+            async def expire(self, key, ttl):
+                return True
+
+        limiter.redis = _OkRedis()
+        limiter._degraded_until = 0.0  # окно деградации истекло
+        assert await limiter.hit(1) is True
+        assert _OkRedis.counter == 1  # Redis снова в строю
+
+
+class TestRegisterThrottle:
+    """Ревью PR: открытая POST /v1/partners/register под throttling."""
+
+    def test_register_over_limit_429(self, client):
+        """Больше PARTNER_REGISTER_RATE_LIMIT заявок/мин — 429, строки
+        partners не создаются (спам отсекает и модерация, и throttling)."""
+        from app.modules.partners import api as partners_api
+
+        saved = partners_api.register_rate_limiter
+        partners_api.register_rate_limiter = rl_mod.RegisterRateLimiter()
+        try:
+            for i in range(PARTNER_REGISTER_RATE_LIMIT):
+                body = register_partner(client, name=f"Магазин спама {i}")
+                assert body["status"] == "pending"
+            # Следующая — сверх лимита: 429.
+            r = client.post(
+                "/v1/partners/register", json={"name": "Магазин спама X"}
+            )
+            assert r.status_code == 429, r.text
+            assert r.json()["detail"]["code"] == "rate_limit_exceeded"
+        finally:
+            partners_api.register_rate_limiter = saved
+
+    async def test_register_limiter_unit_per_window(self):
+        """Счётчик общий на ручку: PARTNER_REGISTER_RATE_LIMIT удачных
+        hit, дальше False; новое окно — с нуля."""
+        import time
+
+        limiter = rl_mod.RegisterRateLimiter()
+        for _ in range(PARTNER_REGISTER_RATE_LIMIT):
+            assert await limiter.hit(0) is True
+        assert await limiter.hit(0) is False
+        window = int(time.time() // rl_mod.PARTNER_RATE_WINDOW_SECONDS)
+        limiter._counters = (window + 1, PARTNER_REGISTER_RATE_LIMIT)  # прошлый
+        assert await limiter.hit(0) is True  # новое окно — с нуля

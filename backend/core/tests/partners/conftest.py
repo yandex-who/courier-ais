@@ -114,3 +114,15 @@ def fake_geocoder_partner(client):
         yield fake
     finally:
         app.dependency_overrides.pop(get_geocoder, None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_register_throttle():
+    """Сброс register-throttle между тестами (ревью PR: лимит глобальный,
+    без сброса 11-я регистрация в тест-файле получала бы 429)."""
+    from app.modules.partners import api as partners_api
+
+    saved = partners_api.register_rate_limiter
+    partners_api.register_rate_limiter = type(saved)()  # свежий счётчик
+    yield
+    partners_api.register_rate_limiter = saved

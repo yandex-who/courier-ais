@@ -76,17 +76,22 @@
 | `POST /v1/partners/orders/batch` | пакет до 50 (>50 — 422 целиком): построчный результат, частичный успех допустим, дубль `external_id` внутри батча — строка `failed` с `duplicate_in_batch` |
 | `GET /v1/partners/orders` | свои заказы (только свои): `active=true\|history=true`, пагинация |
 | `GET /v1/partners/orders/{id}` / `GET /v1/partners/orders/external/{external_id}` | статус заказа (по id и по external_id — ручка поллинга внешней ИС); чужой — 404 |
-| `POST /v1/partners/orders/{id}/cancel` | отмена своего заказа до «Забран» с обязательной причиной; после — 409 `invalid_transition`; журнал + `order.status_changed` (Initiator.PARTNER) одной транзакцией |
-| `PUT /v1/partners/webhook` | обновить URL вебхука (только https) |
+| `POST /v1/partners/orders/{id}/cancel` | отмена своего заказа до «Забран» с обязательной причиной; после — 409 `invalid_transition`; переход — статус-машина `transition(old, cancelled, Initiator.PARTNER)`; журнал + `order.status_changed` (со снимком `courier_user_id` назначенного курьера — notify шлёт ему уведомление) + пересчёт free/busy курьера — одной транзакцией |
+| `PUT /v1/partners/webhook` | обновить URL вебхука (только https); ответ — `PartnerWebhookUpdateResponse` (partner_id, name, status, webhook_url) |
 | `PUT /v1/partners/warehouse` | адрес склада по умолчанию (Address → JSONB `default_warehouse`) |
 
 Ошибки контракта: 401 `invalid_api_key` (нет/неверен/не найден ключ);
 403 `partner_blocked`/`partner_rejected` (заблокированный ключ — 403,
 задача 14) и `partner_pending` (pending-партнёр пытается создать РАБОЧИЙ
 заказ — до approve админом); 429 `rate_limit_exceeded` — лимит
-`PARTNER_RATE_LIMIT` (по умолчанию 100) запросов в минуту, фиксированное
-окно в Redis (`PARTNER_REDIS_URL`, по умолчанию — тот же Redis, что у
-REVOCATION_REDIS_URL; без Redis — in-memory на один инстанс).
+`PARTNER_RATE_LIMIT` (по умолчанию 100) запросов в минуту на ВСЕ
+аутентифицированные ручки партнёра (заказы, статусы, настройки,
+перевыпуск), фиксированное окно в Redis (`PARTNER_REDIS_URL`, по
+умолчанию — тот же Redis, что у REVOCATION_REDIS_URL). Недоступный по
+ходу работы Redis деградирует в in-memory счётчик (лимит продолжает
+действовать, 500-х на партнёрских ручках нет). Открытая регистрация —
+throttling `PARTNER_REGISTER_RATE_LIMIT` (10/мин на процесс), спам-заявки
+также отсеивает модерация.
 
 **Тестовый ключ (НЭ8)**: `pk_test_*` (или явный `is_test=true`) создаёт
 заказ с `is_test=true` — он не назначается курьерам (dispatch фильтрует
@@ -131,6 +136,7 @@ dispatch (как у клиентских заказов); не геокодир�
 | `GET /internal/orders/{id}/participant?user_id&role` | tracking (M10, WebSocket) |
 | `GET /internal/couriers/{courier_id}/orders/active` | dispatch (M8, маршрут) |
 | `GET /internal/users/{user_id}/contacts` — `{email, device_token}` (notify: push/email по users.id) | notify (M12) |
+| `GET /internal/partners/{partner_id}/webhook` — `{"url": str\|null, "secret": str}`, 404 — только «партнёра нет»; `url=null` — вебхук не настроен (notify пропускает доставку); легаси-строки без секрета закрыты бэкфиллом миграции 0004 | notify (M13, webhooks) |
 
 **События** (outbox → `delivery.events`, конверт `EventEnvelope` из common):
 
@@ -213,9 +219,9 @@ reconnect-цикл в `app/main.py` логирует, ждёт 5 с и пере�
 
 ```bash
 # из backend/core (рядом лежит backend/common)
-pytest                    # 416 тестов: identity + couriers + orders + admin + reports + partners + security + config
+pytest                    # 431 тестов: identity + couriers + orders + admin + reports + partners + security + config
 python export_openapi.py  # регенерация docs/openapi/core.json (UTF-8, /internal скрыт)
-alembic upgrade head      # миграции 0001 (схема core) + 0002 (лимит 10) + 0003 (ключи партнёров)
+alembic upgrade head      # миграции 0001 (схема core) + 0002 (лимит 10) + 0003 (ключи партнёров) + 0004 (бэкфилл webhook_secret)
 ```
 
 OpenAPI-спецификация живёт в `docs/openapi/core.json` В КОРНЕ репозитория
@@ -228,8 +234,9 @@ Env-переменные: обязательный `JWT_SECRET` (≥32 симв.
 `PROBLEM_CREATED_MINUTES` (по умолчанию 15 — порог «Создан без курьера»);
 `REPORTS_MAX_PERIOD_DAYS` (по умолчанию 366 — потолок периода отчётов);
 `PARTNER_RATE_LIMIT`/`PARTNER_RATE_WINDOW_SECONDS` (100/60 — лимит запросов
-партнёра) и `PARTNER_REDIS_URL` (Redis счётчиков; по умолчанию —
-`REVOCATION_REDIS_URL`).
+партнёра), `PARTNER_REDIS_URL` (Redis счётчиков; по умолчанию —
+`REVOCATION_REDIS_URL`) и `PARTNER_REGISTER_RATE_LIMIT` (10 — throttling
+открытой регистрации).
 Миграция `0002_courier_limit_10` меняет только server_default
 `couriers.max_active_orders` (3 → 10), существующие строки не трогает.
 Миграция `0003_partner_api_keys` добавляет `partners.webhook_secret` и

@@ -35,6 +35,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Order, OutboxEvent, Partner, StatusHistory
+from app.modules.couriers.repository import CourierRepository
 from app.modules.orders.geocoder import (
     DispatchGeocoder,
     GeocodeNotFoundError,
@@ -55,6 +56,7 @@ from app.modules.partners.security import (
     hash_api_key,
     is_test_key,
 )
+from app.modules.orders.status_machine import TransitionError, transition
 from common.enums import Initiator, OrderStatus
 from common.event_models import (
     Address,
@@ -104,6 +106,9 @@ class PartnerService:
         self.session = session
         self.repo = PartnerRepository(session)
         self.geocoder = geocoder
+        # Отмена назначенного заказа меняет число активных заказов курьера
+        # (busy↔free) — пересчёт по лимиту, как в OrderService (задача 9).
+        self.couriers = CourierRepository(session)
 
     # ------------------------------------------------------------------
     # Регистрация и ключи (задача 14: тестовый ключ, показ один раз)
@@ -244,10 +249,17 @@ class PartnerService:
         get_order_by_external_id без находки, уникальный индекс
         uq_orders_partner_external роняет второй INSERT (IntegrityError) —
         перечитываем существующий заказ и возвращаем его.
+
+        Ревью PR: после rollback() ORM-объект partner истекает (expire_all
+        внутри rollback), и обращение к partner.id лениво грузит строку —
+        в async-сессии это MissingGreenlet → 500. Идемпотентный повтор
+        «после проигранной гонки» обязан вернуть 200: id партнёра читаем
+        в локальную переменную ДО транзакции.
         """
+        partner_id = partner.id  # локально: partner истекает после rollback
         try:
             order = Order(
-                partner_id=partner.id,
+                partner_id=partner_id,
                 external_id=req.external_id,
                 status=OrderStatus.CREATED,
                 pickup=pickup.model_dump(),
@@ -267,7 +279,7 @@ class PartnerService:
                     from_status=None,
                     to_status=OrderStatus.CREATED,
                     initiator=Initiator.PARTNER,
-                    initiator_id=partner.id,
+                    initiator_id=partner_id,
                 )
             )
             write_event(
@@ -283,7 +295,7 @@ class PartnerService:
         except IntegrityError:
             await self.session.rollback()
             existing = await self.repo.get_order_by_external_id(
-                partner.id, req.external_id
+                partner_id, req.external_id
             )
             if existing is not None:
                 return existing
@@ -399,24 +411,40 @@ class PartnerService:
     ) -> Order:
         """Отмена заказа партнёром: только своего, до «Забран», с причиной.
 
-        FOR UPDATE (как отмена клиента в OrderService): сценарий «dispatch
+        Ревью PR: отмена партнёром обязана делать то же, что клиентская
+        (OrderService.cancel_order), иначе курьер не получает уведомление, а
+        его смена «залипает» в busy:
+        - переход — через статус-машину transition(old, CANCELLED,
+          Initiator.PARTNER), а не скопированное руками правило
+          «created/assigned → cancelled» (правило в одном месте);
+        - courier_user_id — users.id назначенного курьера в снимке
+          order.status_changed: notify создаёт курьеру уведомление
+          «заказ отменён» (без него recipients=0);
+        - пересчёт free/busy по лимиту той же транзакцией (задача 9):
+          отмена assigned-заказа освобождает слот, busy → free.
+
+        FOR UPDATE (как у клиента в OrderService): сценарий «dispatch
         назначает курьера одновременно с отменой» сериализуется на строке.
-        Журнал (Initiator.PARTNER, reason) + order.status_changed —
-        одной транзакцией; после «Забран» — 409 invalid_transition
-        (статус-машина: партнёр отменяет до «Забран»).
+        Журнал (Initiator.PARTNER, reason) + событие — одной транзакцией;
+        после «Забран» — 409 invalid_transition (статус-машина).
         """
         order = await self.repo.get_order_for_update(partner.id, order_id)
         if order is None:
             raise PartnerNotFound(f"Order {order_id} not found")
 
         old_status = order.status
-        if old_status not in (OrderStatus.CREATED, OrderStatus.ASSIGNED):
+        try:
+            order.status = transition(old_status, OrderStatus.CANCELLED, Initiator.PARTNER)
+        except TransitionError as e:
             raise PartnerError(
                 "invalid_transition",
-                f"Partner cannot cancel order in status {old_status.value!r}",
+                f"Partner cannot cancel order in status {old_status.value!r} ({e})",
                 http_status=409,
-            )
-        order.status = OrderStatus.CANCELLED
+            ) from e
+
+        # users.id назначенного курьера для notify (см. cancel_order
+        # OrderService): при отмене из assigned курьер получает «отменён».
+        courier_user_id = await self._courier_user_id(order.courier_id)
 
         self.session.add(
             StatusHistory(
@@ -433,7 +461,7 @@ class PartnerService:
             OutboxEvent,
             EventEnvelope.wrap(
                 OrderStatusChanged(
-                    order=build_order_snapshot(order),
+                    order=build_order_snapshot(order, courier_user_id),
                     old_status=old_status,
                     new_status=OrderStatus.CANCELLED,
                     initiator=Initiator.PARTNER,
@@ -441,6 +469,11 @@ class PartnerService:
                 ),
                 "core",
             ),
+        )
+        # Отмена освобождает слот лимита курьера: busy → free той же
+        # транзакцией (задача 9) — партнёрская отмена не «залипает» busy.
+        await self._recalc_courier_shift(
+            order.courier_id, reason=f"partner order cancelled: {reason}"
         )
         await self.session.flush()
         await self.session.refresh(order)
@@ -450,6 +483,62 @@ class PartnerService:
             order.id, partner.id, reason,
         )
         return order
+
+    async def _courier_user_id(self, courier_id: int | None) -> int | None:
+        """users.id курьера по couriers.id — обратный маппинг для notify.
+
+        Как OrderService._courier_user_id: профиль не найден → None —
+        курьерские уведомления не создаются, ошибок нет.
+        """
+        if courier_id is None:
+            return None
+        profile = await self.couriers.get_profile_by_id(courier_id)
+        return profile.user_id if profile else None
+
+    async def _recalc_courier_shift(
+        self, courier_id: int | None, *, reason: str
+    ) -> None:
+        """Пересчёт free/busy по лимиту активных заказов (задача 9).
+
+        Копия логики OrderService._recalc_courier_shift (передавать
+        OrderService целиком только ради этого метода — спаринг модулей
+        хуже дублирования 20 строк; правило одно — resolve_shift_status).
+        Вызывается в ТОЙ ЖЕ транзакции, что и отмена; событие
+        courier.shift_changed — только при реальном изменении.
+        """
+        from common.event_models import CourierShiftChanged
+        from app.modules.couriers.shift_rules import resolve_shift_status
+
+        if courier_id is None:
+            return
+        profile = await self.couriers.get_profile_by_id(courier_id)
+        if profile is None:
+            return
+        # Мутация заказа ещё не в БД (autoflush=False) — flush до счётчика,
+        # иначе пересчёт по данным до отмены.
+        await self.session.flush()
+        from app.modules.orders.repository import OrderRepository
+
+        active_orders = await OrderRepository(self.session).count_active_by_courier(courier_id)
+        target = resolve_shift_status(
+            profile.shift_status, active_orders, profile.max_active_orders
+        )
+        if target == profile.shift_status:
+            return  # без события
+
+        profile.shift_status = target
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                CourierShiftChanged(
+                    courier_id=profile.id,
+                    shift_status=target,
+                    reason=reason,
+                ),
+                "core",
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Настройки партнёра (задача 15: вебхук и склад)
