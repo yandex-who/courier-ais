@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * Регистрация пользователя
-         * @description Создаёт нового пользователя и выдаёт пару JWT токенов. Email строго local@domain.tld, пароль — минимум 12 символов, буквы и цифры. Клиент регистрируется сразу со `status='active'`; курьер — со `status='pending'` («Ожидает подтверждения», план М1) и профилем `core.couriers` (вне смены, лимит 10) одной транзакцией. Курьер может войти и увидеть свой статус через `/v1/auth/me`, но курьерские операции открываются только после одобрения админом (`POST /v1/admin/couriers/{user_id}/approve`).
+         * @description Создаёт нового пользователя и выдаёт пару JWT токенов. Email строго local@domain.tld, пароль — минимум 8 символов, буквы и цифры. Клиент регистрируется сразу со `status='active'`; курьер — со `status='pending'` («Ожидает подтверждения», план М1) и профилем `core.couriers` (вне смены, лимит 10) одной транзакцией. Курьер может войти и увидеть свой статус через `/v1/auth/me`, но курьерские операции открываются только после одобрения админом (`POST /v1/admin/couriers/{user_id}/approve`). Повторная регистрация с занятым email или телефоном — 409.
          */
         post: operations["register_v1_auth_register_post"];
         delete?: never;
@@ -2474,6 +2474,10 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
         };
         /**
          * WarehouseUpdateRequest
@@ -2522,6 +2526,20 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenResponse"];
+                };
+            };
+            /** @description Email или телефон уже зарегистрированы */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "Пользователь с таким email уже существует"
+                     *     }
+                     */
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

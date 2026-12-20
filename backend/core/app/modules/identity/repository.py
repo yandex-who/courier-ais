@@ -63,6 +63,13 @@ class UserRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_user_by_phone(self, phone: str) -> User | None:
+        """Получить пользователя по телефону."""
+        result = await self.session.execute(
+            select(User).where(User.phone == phone)
+        )
+        return result.scalar_one_or_none()
+
     async def get_user_by_id(self, user_id: int) -> User | None:
         """Получить пользователя по ID."""
         result = await self.session.execute(

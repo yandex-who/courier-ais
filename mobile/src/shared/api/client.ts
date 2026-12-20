@@ -42,7 +42,8 @@ const NO_REFRESH_PATHS = ["/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout
 const SESSION_EXPIRED = "Сессия истекла. Войдите снова";
 const UNAVAILABLE = "Нет связи с сервером";
 
-// 409 настоящего core: тело {code, current_status, reason}, reason по-английски — показываем свой текст по code
+// 409 настоящего core: тело {code, current_status, reason}, reason по-английски — показываем свой текст по code.
+// Остальные 409 (например, дубликат email/телефона при регистрации) несут русский detail — показываем его как есть.
 const CONFLICT_TEXT: Record<string, string> = {
   order_not_refusable: "Отказаться уже нельзя: заказ забран",
   order_not_editable: "Заказ уже забран, изменить его нельзя",
