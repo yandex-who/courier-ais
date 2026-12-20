@@ -55,6 +55,20 @@ class CourierRepository:
         )
         return res.scalar_one_or_none()
 
+    async def get_user_status(self, user_id: int) -> str | None:
+        """users.status для guard-а курьерских роутов.
+
+        'active' — одобренный курьер; 'pending' — заявка ждёт модерации
+        (план М1: «на курьерские роуты не попадает»); 'blocked'/'rejected'
+        — доступ закрыт админом. None — пользователя нет.
+        """
+        from app.db.models import User
+
+        res = await self.session.execute(
+            select(User.status).where(User.id == user_id)
+        )
+        return res.scalar_one_or_none()
+
     async def list_on_shift(self) -> list[Courier]:
         """Профили курьеров НА СМЕНЕ (shift_status != off), по возрастанию id.
 

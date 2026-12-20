@@ -36,6 +36,19 @@ Initiator в журнале/событиях:
   отказавшегося курьера для журнала status_history; notify по initiator != courier отличает отказ от
   снятия админом/системой и не шлёт курьеру уведомление о снятии с него самого.
 
+Админские операции (M5, задачи 12–13 плана) — тоже здесь, потому что
+инвариант «заказ меняет только модуль orders» (README core) не зависит
+от того, кто нажал кнопку:
+- reassign_order — ручное переназначение: снятие старого курьера
+  (order.released, initiator=admin) + назначение новому (order.assigned,
+  initiator=admin) + auto_assign_disabled=True (ФТ-44: после ручного выбора
+  очередь автоназначения заказ не трогает) — ОДНОЙ транзакцией;
+- release_courier_assigned_orders — снятие всех «Назначен» при блокировке
+  курьера админом (commit=False: users.status и снятия пишет ОДНИМ
+  коммитом модуль admin — «заблокирован + заказы возвращены в Создан»);
+- отмена админом — уже существующий cancel_order (роль admin допущена
+  на любом статусе, кроме «Доставлен»).
+
 Пересчёт смены (задача 9 плана): каждая мутация, меняющая число активных
 заказов курьера (assign / release / статусы / отмена), той же транзакцией
 пересчитывает free↔busy по лимиту (shift_rules.resolve_shift_status) и при
@@ -438,7 +451,11 @@ class OrderService:
     # ------------------------------------------------------------------
 
     async def assign_order(
-        self, order_id: int, courier_id: int, initiator: Initiator
+        self,
+        order_id: int,
+        courier_id: int,
+        initiator: Initiator,
+        initiator_id: int | None = None,
     ) -> Order:
         """POST /internal/orders/{id}/assign: created → assigned + courier_id.
 
@@ -459,6 +476,10 @@ class OrderService:
         4. курьер на смене (shift_status != off) и не превышен лимит
            активных заказов (assigned/picked_up/in_transit <
            max_active_orders) — иначе 409 с телом контракта.
+
+        initiator_id — users.id инициатора-человека (админ при ручном
+        переназначении передаст свой id; dispatch ходит с system и не
+        передаёт ничего).
 
         Назначение, запись журнала и order.assigned — одной транзакцией.
         """
@@ -486,59 +507,11 @@ class OrderService:
                 reason="Order is not auto-assignable (is_test or auto_assign_disabled)",
             )
 
-        courier = await self.couriers.get_profile_by_id_for_update(courier_id)
-        if courier is None:
-            # Без проверки Postgres дал бы FK violation → 500, а dispatch
-            # по 5xx уходит в GatewayUnavailable и бесконечные ретраи.
-            raise CourierNotFoundError
-
-        if courier.shift_status == ShiftStatus.OFF:
-            raise StatusConflictError(
-                code="courier_off_shift",
-                current_status=order.status,
-                reason="Courier is off shift",
-            )
-
-        active_orders = await self.orders.count_active_by_courier(courier_id)
-        if active_orders >= courier.max_active_orders:
-            raise StatusConflictError(
-                code="courier_limit_reached",
-                current_status=order.status,
-                reason=(
-                    f"Courier already has {active_orders} active orders "
-                    f"(max {courier.max_active_orders})"
-                ),
-            )
-
-        old_status = order.status
-        order.status = transition(old_status, OrderStatus.ASSIGNED, initiator)
-        order.courier_id = courier_id
-        # users.id назначенного курьера для order.assigned / OrderSnapshot (notify):
-        # courier_id в событии — couriers.id, courier_user_id — users.id.
-        # Профиль уже загружен (валидация) — второй SELECT не нужен.
-        courier_user_id = courier.user_id
-
-        self.orders.add_history(
-            StatusHistory(
-                order_id=order.id,
-                from_status=old_status,
-                to_status=order.status,
-                initiator=initiator,
-                initiator_id=None,  # system (dispatch) / admin-модуль передаст свой id позже
-            )
+        courier, active_orders = await self._validate_courier_for_assign(
+            courier_id, current_status=order.status
         )
-        # Снимок собирается ПОСЛЕ мутации: courier_id уже в заказе и в событии.
-        write_event(
-            self.session,
-            OutboxEvent,
-            EventEnvelope.wrap(
-                OrderAssigned(
-                    order=build_order_snapshot(order, courier_user_id),
-                    courier_id=courier_id,
-                    initiator=initiator,
-                ),
-                "core",
-            ),
+        self._write_assignment(
+            order, courier, initiator=initiator, initiator_id=initiator_id
         )
         # Задача 9: назначение могло заполнить лимит — free→busy той же
         # транзакцией (active_orders уже посчитан валидацией, +1 за этот заказ).
@@ -557,15 +530,20 @@ class OrderService:
         courier_id: int,
         reason: str,
         initiator_id: int | None = None,
+        initiator: Initiator = Initiator.COURIER,
     ) -> Order:
-        """Снятие курьера с заказа (отказ курьера): assigned → created.
+        """Снятие курьера с заказа (по умолчанию — отказ курьера): assigned → created.
 
         Отказ возможен только до «Забран» (посылка ещё у отправителя).
-        Инициатор перехода — сам курьер (Initiator.COURIER): статус-машина
+        Инициатор по умолчанию — сам курьер (Initiator.COURIER): статус-машина
         разрешает ему assigned → created, а notify по initiator == "courier"
         не шлёт отказавшемуся курьеру уведомление «заказ снят с вас»
         (клиенту order_removed при этом уходит). initiator_id — users.id
         отказавшегося курьера для журнала status_history.
+
+        initiator=admin — ручное снятие из модуля admin (не используется
+        напрямую: там для этого release_courier_assigned_orders/reassign_order,
+        но переход семантически тот же, и статус-машина его разрешает).
         """
         order = await self.orders.get_by_id_for_update(order_id)
         if order is None or order.courier_id != courier_id:
@@ -579,45 +557,156 @@ class OrderService:
                 reason="Refuse is allowed only before pickup",
             )
 
-        old_status = order.status
-        previous_courier_id = order.courier_id
-        # users.id снимаемого курьера для order.released (notify):
-        # previous_courier_id — couriers.id, previous_courier_user_id — users.id.
-        previous_courier_user_id = await self._courier_user_id(previous_courier_id)
-        order.status = transition(old_status, OrderStatus.CREATED, Initiator.COURIER)
-        order.courier_id = None  # заказ возвращается в очередь назначений
-
-        self.orders.add_history(
-            StatusHistory(
-                order_id=order.id,
-                from_status=old_status,
-                to_status=order.status,
-                initiator=Initiator.COURIER,
-                initiator_id=initiator_id,
-                reason=reason,
-            )
+        previous_courier_id = await self._release_locked(
+            order, initiator=initiator, initiator_id=initiator_id, reason=reason
         )
-        write_event(
-            self.session,
-            OutboxEvent,
-            EventEnvelope.wrap(
-                OrderReleased(
-                    order=build_order_snapshot(order),  # курьера уже нет → courier_user_id=None
-                    previous_courier_id=previous_courier_id,
-                    previous_courier_user_id=previous_courier_user_id,
-                    initiator=Initiator.COURIER,
-                    reason=reason,
-                ),
-                "core",
-            ),
-        )
-        # Задача 9: отказ освобождает слот лимита — busy→free той же транзакцией.
+        # Задача 9: отказ освобождает слот лимита — busy→free той же транзакции.
         await self._recalc_courier_shift(
             previous_courier_id, reason=f"order released: {reason}"
         )
         await self._flush_and_refresh(order)
         await self.session.commit()
         return order
+
+    # ------------------------------------------------------------------
+    # Админские операции (M5, задачи 12–13): ручное переназначение
+    # и снятие заказов при блокировке курьера. Модуль admin только
+    # вызывает эти методы — мутация заказа живёт здесь (см. README core).
+    # ------------------------------------------------------------------
+
+    async def reassign_order(
+        self,
+        order_id: int,
+        new_courier_id: int,
+        *,
+        reason: str,
+        admin_user_id: int | None = None,
+    ) -> tuple[Order, int | None]:
+        """Ручное переназначение администратором (M5, ФТ-44) — атомарно.
+
+        Сценарии:
+        - created  → сразу назначение новому курьеру;
+        - assigned → снятие старого (order.released, initiator=admin,
+          previous_courier_id) + назначение новому (order.assigned,
+          initiator=admin).
+        После ручного переназначения auto_assign_disabled=True (ФТ-44):
+        очередь автоназначения заказ больше не трогает — курьер выбран
+        администратором; если новый курьер откажется, заказ будет ждать
+        следующего ручного решения (см. assign: system его не назначит,
+        /internal/orders/pending его не отдаст).
+
+        Порядок (все проверки ДО первой мутации — отказ ничего не меняет):
+        1. заказ существует, статус created|assigned — иначе 404/409
+           order_not_reassignable («Забран»/«В пути» снять нельзя, конечные —
+           тем более);
+        2. «новый == текущему» — 409 same_courier;
+        3. новый курьер существует/на смене/лимит не полон — 404/409
+           (тот же контракт ошибок, что и у /internal assign);
+        4. снятие (если назначен) + auto_assign_disabled + назначение —
+           ОДНОЙ транзакцией: две записи журнала, два события, пересчёт
+           смен обоих курьеров (у старого слот освободился, у нового —
+           занят).
+
+        Возвращает (обновлённый заказ, previous_courier_id | None).
+        """
+        order = await self.orders.get_by_id_for_update(order_id)
+        if order is None:
+            raise OrderNotFoundError
+
+        if order.status not in (OrderStatus.CREATED, OrderStatus.ASSIGNED):
+            raise StatusConflictError(
+                code="order_not_reassignable",
+                current_status=order.status,
+                reason="Reassign is allowed only for 'created' or 'assigned' orders",
+            )
+
+        if order.status == OrderStatus.ASSIGNED and order.courier_id == new_courier_id:
+            raise StatusConflictError(
+                code="same_courier",
+                current_status=order.status,
+                reason="Order is already assigned to this courier",
+            )
+
+        # Валидация нового курьера ДО снятия старого: отказ (404/409) не
+        # должен оставлять заказ снятым «в никуда».
+        courier, active_orders = await self._validate_courier_for_assign(
+            new_courier_id, current_status=order.status
+        )
+
+        previous_courier_id: int | None = None
+        if order.status == OrderStatus.ASSIGNED:
+            previous_courier_id = await self._release_locked(
+                order,
+                initiator=Initiator.ADMIN,
+                initiator_id=admin_user_id,
+                reason=reason,
+            )
+            # У старого курьера освободился слот — busy→free той же транзакции.
+            await self._recalc_courier_shift(
+                previous_courier_id, reason=f"order reassigned: {reason}"
+            )
+
+        # ФТ-44: после ручного выбора администратора автоназначение заказ
+        # не трогает. Пишется ДО order.assigned — в событии флаг уже True,
+        # подписчики (dispatch) видят согласованное состояние.
+        order.auto_assign_disabled = True
+        self._write_assignment(
+            order, courier, initiator=Initiator.ADMIN, initiator_id=admin_user_id
+        )
+        # У нового курьера слот занят — free→busy при заполнении лимита.
+        await self._recalc_courier_shift(
+            new_courier_id,
+            active_orders + 1,
+            reason="manual reassign: active orders limit reached",
+        )
+        await self._flush_and_refresh(order)
+        await self.session.commit()
+        return order, previous_courier_id
+
+    async def release_courier_assigned_orders(
+        self,
+        courier_id: int,
+        *,
+        reason: str,
+        initiator_id: int | None = None,
+        commit: bool = True,
+    ) -> list[Order]:
+        """Снять с курьера ВСЕ заказы в статусе «Назначен» (блокировка админом).
+
+        «Забран»/«В пути» не трогаются: посылка уже у курьера, и
+        статус-машина не выводит их в «Создан» — эти заказы остаются за
+        курьером (как при end_shift), админ разбирается с ними вручную.
+        Каждый снимаемый заказ: assigned → created + запись журнала +
+        order.released (initiator=admin, reason) — notify превратит это в
+        уведомление клиентам «заказ снят с курьера».
+
+        commit=False — транзакцией владеет вызывающий: блокировка
+        пользователя в модуле admin пишет users.status в той же сессии и
+        коммитит один раз — «пользователь заблокирован» и «его заказы
+        возвращены в 'Создан'» либо случаются вместе, либо не случаются
+        вообще (НЭ7: полузаписей нет). После снятий смена курьера
+        пересчитывается тем же коммитом (busy→free).
+        """
+        orders = await self.orders.list_assigned_by_courier_for_update(courier_id)
+        released: list[Order] = []
+        for order in orders:
+            await self._release_locked(
+                order,
+                initiator=Initiator.ADMIN,
+                initiator_id=initiator_id,
+                reason=reason,
+            )
+            released.append(order)
+        if released:
+            # Пересчёт ПОСЛЕ снятия: _recalc_courier_shift сам делает flush
+            # и считает уже свежий набор активных заказов.
+            await self._recalc_courier_shift(
+                courier_id, reason=f"courier blocked: {reason}"
+            )
+            await self.session.flush()
+        if commit:
+            await self.session.commit()
+        return released
 
     # ------------------------------------------------------------------
     # Статусы курьером
@@ -740,6 +829,147 @@ class OrderService:
     # ------------------------------------------------------------------
     # Внутренние хелперы
     # ------------------------------------------------------------------
+
+    async def _validate_courier_for_assign(
+        self, courier_id: int, *, current_status: OrderStatus
+    ) -> tuple[Courier, int]:
+        """Профиль курьера под FOR UPDATE + проверки смены/лимита.
+
+        Общая часть assign (/internal, dispatch) и ручного переназначения
+        (admin): 404 CourierNotFoundError, если профиля нет (а не 500 от
+        FK-violation), 409 courier_off_shift / courier_limit_reached по
+        контракту. Возвращает (профиль, активных заказов) — счётчик уже
+        посчитан валидацией и годится для пересчёта смены (+1 за этот заказ).
+        """
+        courier = await self.couriers.get_profile_by_id_for_update(courier_id)
+        if courier is None:
+            # Без проверки Postgres дал бы FK violation → 500, а dispatch
+            # по 5xx уходит в GatewayUnavailable и бесконечные ретраи.
+            raise CourierNotFoundError
+
+        if courier.shift_status == ShiftStatus.OFF:
+            raise StatusConflictError(
+                code="courier_off_shift",
+                current_status=current_status,
+                reason="Courier is off shift",
+            )
+
+        active_orders = await self.orders.count_active_by_courier(courier_id)
+        if active_orders >= courier.max_active_orders:
+            raise StatusConflictError(
+                code="courier_limit_reached",
+                current_status=current_status,
+                reason=(
+                    f"Courier already has {active_orders} active orders "
+                    f"(max {courier.max_active_orders})"
+                ),
+            )
+        return courier, active_orders
+
+    def _write_assignment(
+        self,
+        order: Order,
+        courier: Courier,
+        *,
+        initiator: Initiator,
+        initiator_id: int | None,
+    ) -> None:
+        """created → assigned + запись журнала + order.assigned (без коммита).
+
+        Строка заказа и профиль курьера уже заблокированы и валидированы.
+        НЕ коммитит и НЕ пересчитывает смену: вызывающий метод владеет
+        транзакцией и решает, что в неё ещё входит (у переназначения —
+        снятие старого курьера и пересчёт смен обоих).
+        """
+        old_status = order.status
+        order.status = transition(old_status, OrderStatus.ASSIGNED, initiator)
+        order.courier_id = courier.id
+        # users.id назначенного курьера для order.assigned / OrderSnapshot (notify):
+        # courier_id в событии — couriers.id, courier_user_id — users.id.
+        courier_user_id = courier.user_id
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=old_status,
+                to_status=order.status,
+                initiator=initiator,
+                initiator_id=initiator_id,
+            )
+        )
+        # Снимок собирается ПОСЛЕ мутации: courier_id уже в заказе и в событии.
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderAssigned(
+                    order=build_order_snapshot(order, courier_user_id),
+                    courier_id=courier.id,
+                    initiator=initiator,
+                ),
+                "core",
+            ),
+        )
+
+    async def _release_locked(
+        self,
+        order: Order,
+        *,
+        initiator: Initiator,
+        initiator_id: int | None,
+        reason: str,
+    ) -> int:
+        """Снять назначенного курьера с УЖЕ заблокированной строки заказа.
+
+        Общая часть отказа курьера, снятия при блокировке и переназначения:
+        переход assigned → created (статус-машина), courier_id → None,
+        запись журнала и событие order.released. НЕ коммитит и НЕ
+        пересчитывает смену — транзакцией владеет вызывающий метод
+        (у переназначения в ней ещё назначение новому курьеру).
+
+        Возвращает previous_courier_id (couriers.id снимаемого).
+        """
+        if order.status != OrderStatus.ASSIGNED or order.courier_id is None:
+            # Защита от вызова не с того статуса: переход assigned → created
+            # один, и его правила держит статус-машина.
+            raise TransitionError(
+                f"Снять курьера можно только с заказа в статусе 'assigned', "
+                f"получен {order.status.value!r}"
+            )
+
+        old_status = order.status
+        previous_courier_id = order.courier_id
+        # users.id снимаемого курьера для order.released (notify):
+        # previous_courier_id — couriers.id, previous_courier_user_id — users.id.
+        previous_courier_user_id = await self._courier_user_id(previous_courier_id)
+        order.status = transition(old_status, OrderStatus.CREATED, initiator)
+        order.courier_id = None  # заказ возвращается в очередь назначений
+
+        self.orders.add_history(
+            StatusHistory(
+                order_id=order.id,
+                from_status=old_status,
+                to_status=order.status,
+                initiator=initiator,
+                initiator_id=initiator_id,
+                reason=reason,
+            )
+        )
+        write_event(
+            self.session,
+            OutboxEvent,
+            EventEnvelope.wrap(
+                OrderReleased(
+                    order=build_order_snapshot(order),  # курьера уже нет → courier_user_id=None
+                    previous_courier_id=previous_courier_id,
+                    previous_courier_user_id=previous_courier_user_id,
+                    initiator=initiator,
+                    reason=reason,
+                ),
+                "core",
+            ),
+        )
+        return previous_courier_id
 
     async def _recalc_courier_shift(
         self, courier_id: int | None, active_orders: int | None = None, *, reason: str

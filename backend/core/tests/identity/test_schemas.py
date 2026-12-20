@@ -51,20 +51,24 @@ class TestEmailValidation:
 
 
 class TestPasswordPolicy:
-    """Ревью: min_length=6 был слишком уязвим — теперь 12 + буквы и цифры."""
+    """Репорт Паши: сервер требовал 12, приложение и план — 8. Теперь дефолт
+    8 + буквы и цифры (env PASSWORD_MIN_LENGTH может ужесточить, но
+    validate_config не даст опуститься ниже 8)."""
 
     @pytest.mark.parametrize("password", [
         "SuperPassword123", "ПарольОтличный2026", "abcdefgh1234",
+        "passw0rd",         # ровно 8 — нижняя граница теперь легальна
+        "password123",      # 11 символов — отклонялось при минимуме 12
     ])
     def test_valid_passwords(self, password):
         req = RegisterRequest(**{**VALID, "password": password})
         assert req.password == password
 
     @pytest.mark.parametrize("password", [
-        "short1",               # короче 12
-        "password123",          # ровно 11 символов — не проходит (было OK в старой схеме)
-        "onlyletters",          # нет цифр (12 символов, но без цифр)
-        "123456789012",         # нет букв
+        "short1",           # короче 8
+        "secret7",          # ровно 7 — на один меньше нового минимума
+        "onlyletters",      # нет цифр (11 символов)
+        "12345678",         # нет букв (ровно 8)
     ])
     def test_invalid_passwords(self, password):
         with pytest.raises(ValidationError):
