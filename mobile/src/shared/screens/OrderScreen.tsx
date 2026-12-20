@@ -5,7 +5,6 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../../App";
 import { api, Schemas } from "../api";
 import { ApiError } from "../api/client";
-import type { OrderFull } from "../api/types";
 import BigButton from "../components/BigButton";
 import InfoRow from "../components/InfoRow";
 import ReasonModal from "../components/ReasonModal";
@@ -15,7 +14,7 @@ type Props = NativeStackScreenProps<RootStackParamList, "Order">;
 
 const addr = (a: Schemas["Address"]) => (a.extra ? `${a.text} (${a.extra})` : a.text);
 
-function parcelText(p: OrderFull["parcel"]) {
+function parcelText(p: Schemas["Parcel"]) {
   const parts = [`${p.weight_kg} кг`];
   if (p.size) parts.push(`размер ${p.size}`);
   if (p.length_cm && p.width_cm && p.height_cm) parts.push(`${p.length_cm}×${p.width_cm}×${p.height_cm} см`);
@@ -25,8 +24,8 @@ function parcelText(p: OrderFull["parcel"]) {
 
 export default function OrderScreen({ navigation, route }: Props) {
   const { id } = route.params;
-  const [order, setOrder] = useState<OrderFull | null>(null);
-  const orderRef = useRef<OrderFull | null>(null);
+  const [order, setOrder] = useState<Schemas["OrderResponse"] | null>(null);
+  const orderRef = useRef<Schemas["OrderResponse"] | null>(null);
   orderRef.current = order;
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);

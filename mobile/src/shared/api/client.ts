@@ -26,6 +26,11 @@ export function setTokens(next: Tokens | null) {
   tokens = next;
 }
 
+/** Refresh-токен текущей сессии: по контракту он обязателен в теле POST /v1/auth/logout. */
+export function getRefreshToken(): string | null {
+  return tokens?.refresh ?? null;
+}
+
 export function setAuthHooks(next: AuthHooks) {
   hooks = next;
 }

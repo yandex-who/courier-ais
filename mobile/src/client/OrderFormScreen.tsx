@@ -1,30 +1,48 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Button, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { Control, Controller, useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
 import { RootStackParamList } from "../../App";
-import { api } from "../shared/api";
+import { api, Schemas } from "../shared/api";
 import { ApiError } from "../shared/api/client";
-import type { AddressInput, AddressOut, CreateOrderRequest, OrderFull, OrderQuote, ParcelSize } from "../shared/api/types";
 import BigButton from "../shared/components/BigButton";
 import Field from "../shared/components/Field";
 import Segmented from "../shared/components/Segmented";
 import { fmtRub, SIZE_LABEL } from "../shared/domain";
-import { fieldErrors, orderFormSchema, parseWeight } from "../shared/validation";
+import { orderFormSchema, parseWeight } from "../shared/validation";
 
 type Props = NativeStackScreenProps<RootStackParamList, "OrderForm">;
 
 type Quote =
   | { state: "idle" }
   | { state: "loading" }
-  | { state: "ok"; data: OrderQuote }
+  | { state: "ok"; data: Schemas["OrderQuoteResponse"] }
   | { state: "error"; message: string };
+
+type FormValues = z.input<typeof orderFormSchema>; // что вводят в поля (вес строкой)
+type FormOutput = z.output<typeof orderFormSchema>; // что уходит после валидации (вес числом)
 
 const SIZES = (["S", "M", "L"] as const).map((v) => ({ value: v, label: v }));
 const QUOTE_DELAY_MS = 700;
 
+const DEFAULT_VALUES: FormValues = {
+  pickup: "",
+  dropoff: "",
+  size: "M",
+  weight: "",
+  fragile: false,
+  recipientName: "",
+  recipientPhone: "+7",
+  comment: "",
+};
+
 // Если адрес не менялся, отправляем его вместе с координатами — геокодер не нужен
-const addressFor = (text: string, original?: AddressOut): AddressInput =>
-  original && original.text === text ? { text, lat: original.lat, lon: original.lon, extra: original.extra } : { text };
+const addressFor = (text: string, original?: Schemas["Address"]): Schemas["AddressInput"] =>
+  original && original.text === text
+    ? { text, lat: original.lat, lon: original.lon, extra: original.extra }
+    : { text };
 
 function quoteMessage(e: unknown): string {
   if (e instanceof ApiError && e.status === 422) return "Адрес не найден — проверьте написание";
@@ -32,28 +50,59 @@ function quoteMessage(e: unknown): string {
   return e instanceof Error ? e.message : "Не удалось рассчитать стоимость";
 }
 
+type TextFieldName = "pickup" | "dropoff" | "weight" | "recipientName" | "recipientPhone" | "comment";
+
+/** Текстовое поле формы, подключённое к react-hook-form */
+function FormField({
+  control,
+  name,
+  label,
+  error,
+  ...input
+}: {
+  control: Control<FormValues, unknown, FormOutput>;
+  name: TextFieldName;
+  label: string;
+  error?: string;
+} & Omit<React.ComponentProps<typeof Field>, "label" | "error" | "value" | "onChangeText">) {
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field }) => (
+        <Field label={label} value={field.value} onChangeText={field.onChange} onBlur={field.onBlur} error={error} {...input} />
+      )}
+    />
+  );
+}
+
 /** Форма заказа: создание (без params) и изменение (params.id). */
 export default function OrderFormScreen({ navigation, route }: Props) {
   const editId = route.params?.id;
 
-  const [original, setOriginal] = useState<OrderFull | null>(null);
+  const [original, setOriginal] = useState<Schemas["OrderResponse"] | null>(null);
   const [initLoading, setInitLoading] = useState(!!editId);
   const [initError, setInitError] = useState<string | null>(null);
-
-  const [pickup, setPickup] = useState("");
-  const [dropoff, setDropoff] = useState("");
-  const [size, setSize] = useState<ParcelSize>("M");
-  const [weight, setWeight] = useState("");
-  const [fragile, setFragile] = useState(false);
-  const [recipientName, setRecipientName] = useState("");
-  const [recipientPhone, setRecipientPhone] = useState("+7");
-  const [comment, setComment] = useState("");
-
-  const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const submitting = useRef(false); // защита от двойного нажатия до того, как перерисуется busy
   const [quote, setQuote] = useState<Quote>({ state: "idle" });
+  const submitting = useRef(false); // защита от двойного нажатия до того, как перерисуется isSubmitting
+
+  const {
+    control,
+    handleSubmit,
+    reset,
+    watch,
+    formState: { errors, isSubmitting },
+  } = useForm<FormValues, unknown, FormOutput>({
+    resolver: zodResolver(orderFormSchema),
+    defaultValues: DEFAULT_VALUES,
+  });
+
+  const pickup = watch("pickup");
+  const dropoff = watch("dropoff");
+  const size = watch("size");
+  const weight = watch("weight");
+  const fragile = watch("fragile");
 
   useEffect(() => {
     navigation.setOptions({ title: editId ? `Изменить заказ №${editId}` : "Новый заказ" });
@@ -67,20 +116,22 @@ export default function OrderFormScreen({ navigation, route }: Props) {
     try {
       const o = await api.order(editId);
       setOriginal(o);
-      setPickup(o.pickup.text);
-      setDropoff(o.dropoff.text);
-      setSize(o.parcel.size ?? "M");
-      setWeight(String(o.parcel.weight_kg).replace(".", ","));
-      setFragile(!!o.parcel.fragile);
-      setRecipientName(o.recipient.name);
-      setRecipientPhone(o.recipient.phone);
-      setComment(o.comment ?? "");
+      reset({
+        pickup: o.pickup.text,
+        dropoff: o.dropoff.text,
+        size: o.parcel.size,
+        weight: String(o.parcel.weight_kg).replace(".", ","),
+        fragile: !!o.parcel.fragile,
+        recipientName: o.recipient.name,
+        recipientPhone: o.recipient.phone,
+        comment: o.comment ?? "",
+      });
     } catch (e) {
       setInitError(e instanceof Error ? e.message : "Не удалось загрузить заказ");
     } finally {
       setInitLoading(false);
     }
-  }, [editId]);
+  }, [editId, reset]);
 
   useEffect(() => {
     void loadOriginal();
@@ -113,17 +164,12 @@ export default function OrderFormScreen({ navigation, route }: Props) {
     return () => clearTimeout(timer);
   }, [pickup, dropoff, size, weight, fragile, original, initLoading]);
 
-  const submit = async () => {
+  const submit = handleSubmit(async (v) => {
     if (submitting.current) return;
+    submitting.current = true;
     setFormError(null);
-    const parsed = orderFormSchema.safeParse({
-      pickup, dropoff, size, weight, fragile, recipientName, recipientPhone, comment,
-    });
-    if (!parsed.success) return setErrors(fieldErrors(parsed.error.issues)); // плохой ввод до сети не доходит
-    setErrors({});
-    const v = parsed.data;
 
-    const body: CreateOrderRequest = {
+    const body: Schemas["CreateOrderRequest"] = {
       pickup: addressFor(v.pickup, original?.pickup),
       dropoff: addressFor(v.dropoff, original?.dropoff),
       // габариты и прочее, что в форме не редактируется, сохраняем как было
@@ -132,8 +178,6 @@ export default function OrderFormScreen({ navigation, route }: Props) {
       comment: v.comment || null,
     };
 
-    submitting.current = true;
-    setBusy(true);
     try {
       if (editId) {
         await api.updateOrder(editId, body);
@@ -156,9 +200,8 @@ export default function OrderFormScreen({ navigation, route }: Props) {
       }
     } finally {
       submitting.current = false;
-      setBusy(false);
     }
-  };
+  });
 
   if (initLoading) return <ActivityIndicator style={{ marginTop: 40 }} />;
   if (initError) {
@@ -172,24 +215,38 @@ export default function OrderFormScreen({ navigation, route }: Props) {
 
   return (
     <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">
-      <Field label="Откуда (адрес забора)" value={pickup} onChangeText={setPickup} autoCapitalize="sentences" error={errors.pickup} />
-      <Field label="Куда (адрес доставки)" value={dropoff} onChangeText={setDropoff} autoCapitalize="sentences" error={errors.dropoff} />
+      <FormField control={control} name="pickup" label="Откуда (адрес забора)" autoCapitalize="sentences" error={errors.pickup?.message} />
+      <FormField control={control} name="dropoff" label="Куда (адрес доставки)" autoCapitalize="sentences" error={errors.dropoff?.message} />
 
-      <Segmented
-        label={`Размер посылки: ${SIZE_LABEL[size]}`}
-        options={SIZES}
-        value={size}
-        onChange={setSize}
+      <Controller
+        control={control}
+        name="size"
+        render={({ field }) => (
+          <Segmented label={`Размер посылки: ${SIZE_LABEL[field.value]}`} options={SIZES} value={field.value} onChange={field.onChange} />
+        )}
       />
-      <Field label="Вес, кг (от 0,1 до 30)" keyboardType="decimal-pad" value={weight} onChangeText={setWeight} error={errors.weight} />
-      <View style={s.switchRow}>
-        <Text>Хрупкое</Text>
-        <Switch value={fragile} onValueChange={setFragile} trackColor={{ false: "#ccc", true: "#111" }} thumbColor="#fff" />
-      </View>
+      <FormField control={control} name="weight" label="Вес, кг (от 0,1 до 30)" keyboardType="decimal-pad" error={errors.weight?.message} />
+      <Controller
+        control={control}
+        name="fragile"
+        render={({ field }) => (
+          <View style={s.switchRow}>
+            <Text>Хрупкое</Text>
+            <Switch value={field.value} onValueChange={field.onChange} trackColor={{ false: "#ccc", true: "#111" }} thumbColor="#fff" />
+          </View>
+        )}
+      />
 
-      <Field label="Имя получателя" value={recipientName} onChangeText={setRecipientName} autoCapitalize="words" error={errors.recipientName} />
-      <Field label="Телефон получателя" keyboardType="phone-pad" value={recipientPhone} onChangeText={setRecipientPhone} error={errors.recipientPhone} />
-      <Field label="Комментарий курьеру (необязательно)" value={comment} onChangeText={setComment} multiline autoCapitalize="sentences" error={errors.comment} />
+      <FormField control={control} name="recipientName" label="Имя получателя" autoCapitalize="words" error={errors.recipientName?.message} />
+      <FormField control={control} name="recipientPhone" label="Телефон получателя" keyboardType="phone-pad" error={errors.recipientPhone?.message} />
+      <FormField
+        control={control}
+        name="comment"
+        label="Комментарий курьеру (необязательно)"
+        multiline
+        autoCapitalize="sentences"
+        error={errors.comment?.message}
+      />
 
       <View style={s.quote}>
         {quote.state === "idle" ? <Text style={s.quoteHint}>Стоимость и время появятся, когда заполнены адреса и вес</Text> : null}
@@ -198,7 +255,8 @@ export default function OrderFormScreen({ navigation, route }: Props) {
           <>
             <Text style={s.quotePrice}>{fmtRub(quote.data.price_rub)}</Text>
             <Text style={s.quoteHint}>
-              ≈ {quote.data.distance_km.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} км, доставка около {quote.data.eta_minutes} мин
+              ≈ {quote.data.distance_km.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} км, доставка около{" "}
+              {quote.data.eta_minutes} мин
             </Text>
           </>
         ) : null}
@@ -206,7 +264,11 @@ export default function OrderFormScreen({ navigation, route }: Props) {
       </View>
 
       {formError ? <Text style={s.error}>{formError}</Text> : null}
-      <BigButton title={editId ? "Сохранить изменения" : "Создать заказ"} loading={busy} onPress={() => void submit()} />
+      <BigButton
+        title={editId ? "Сохранить изменения" : "Создать заказ"}
+        loading={isSubmitting}
+        onPress={() => void submit()}
+      />
     </ScrollView>
   );
 }

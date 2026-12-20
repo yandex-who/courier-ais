@@ -3,41 +3,36 @@ import { ActivityIndicator, AppState, Button, FlatList, StyleSheet, Text, Toucha
 import { useFocusEffect } from "@react-navigation/native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../App";
-import { api } from "../shared/api";
-import type { NotificationOut } from "../shared/api/types";
+import { api, NotifySchemas } from "../shared/api";
 import { fmtDate, notificationTitle } from "../shared/domain";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Notifications">;
+type Notification = NotifySchemas["NotificationOut"];
 
 const PAGE = 30;
 const REFRESH_MS = 30_000;
 
 // Список уведомлений клиента: обновляется при открытии, по pull-to-refresh и раз в 30 с, пока экран открыт.
-// Все уведомления отмечаются прочитанными при открытии; непрочитанные остаются выделенными, пока экран открыт.
+// Прочитанным уведомление становится, когда его открыли (тап), — отметка уходит на сервер.
 export default function NotificationsScreen({ navigation }: Props) {
-  const [items, setItems] = useState<NotificationOut[]>([]);
-  const itemsRef = useRef<NotificationOut[]>([]);
+  const [items, setItems] = useState<Notification[]>([]);
+  const itemsRef = useRef<Notification[]>([]);
   itemsRef.current = items;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const wasUnread = useRef(new Set<number>());
 
   // silent — фоновое обновление: ошибка не затирает уже показанный список
   const loadFirst = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const r = await api.notifications({ limit: PAGE });
-      r.items.forEach((n) => {
-        if (!n.is_read) wasUnread.current.add(n.id);
-      });
       // свежая первая страница + уже подгруженные более старые записи
       const oldest = r.items.length ? Math.min(...r.items.map((n) => n.id)) : Infinity;
       setItems([...r.items, ...itemsRef.current.filter((n) => n.id < oldest)]);
       if (!silent) setHasMore(r.items.length === PAGE);
       setError(null);
-      if (r.unread_count > 0) void api.markAllNotificationsRead().catch(() => {}); // отметка о прочтении
     } catch (e) {
       if (!silent || itemsRef.current.length === 0) {
         setError(e instanceof Error ? e.message : "Не удалось загрузить уведомления");
@@ -60,6 +55,15 @@ export default function NotificationsScreen({ navigation }: Props) {
     } finally {
       setLoadingMore(false);
     }
+  };
+
+  // Тап: отметить прочитанным (сразу в UI, запрос не блокирует переход) и открыть карточку заказа
+  const open = (n: Notification) => {
+    if (!n.is_read) {
+      setItems((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
+      void api.markNotificationRead(n.id).catch(() => {}); // не смогли отметить — покажем как непрочитанное при следующей загрузке
+    }
+    navigation.navigate("Order", { id: n.order_id });
   };
 
   // При открытии и каждые 30 с, пока экран в фокусе и приложение активно
@@ -99,12 +103,12 @@ export default function NotificationsScreen({ navigation }: Props) {
         ) : undefined
       }
       renderItem={({ item }) => {
-        const fresh = wasUnread.current.has(item.id);
+        const unread = !item.is_read;
         return (
-          <TouchableOpacity style={s.item} activeOpacity={0.7} onPress={() => navigation.navigate("Order", { id: item.order_id })}>
-            <View style={[s.dot, !fresh && s.dotOff]} />
+          <TouchableOpacity style={s.item} activeOpacity={0.7} onPress={() => open(item)}>
+            <View style={[s.dot, !unread && s.dotOff]} />
             <View style={s.body}>
-              <Text style={[s.title, fresh && s.bold]}>{notificationTitle(item.type)}</Text>
+              <Text style={[s.title, unread && s.bold]}>{notificationTitle(item.type)}</Text>
               <Text>{item.text}</Text>
               <Text style={s.time}>{fmtDate(item.created_at)} · заказ №{item.order_id}</Text>
             </View>

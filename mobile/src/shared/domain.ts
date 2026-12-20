@@ -1,6 +1,7 @@
 import type { Schemas } from "./api";
 
-export type Role = Schemas["Role"];
+// В core.json role/status у пользователя — string (без enum-компонента Role), поэтому держим union для UI-логики.
+export type Role = "client" | "courier" | "admin";
 export type OrderStatus = Schemas["OrderStatus"];
 
 export const STATUS_LABEL: Record<OrderStatus, string> = {
@@ -31,7 +32,7 @@ export const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
  * Курьер, заявку которого ещё не подтвердили. status в контракте — свободная строка без enum,
  * поэтому «не подтверждён» = любое значение, кроме "active".
  */
-export const isCourierPending = (user: { role: Role; status: string } | null | undefined) =>
+export const isCourierPending = (user: { role: string; status: string } | null | undefined) =>
   !!user && user.role === "courier" && user.status !== "active";
 
 export const FINAL_STATUSES: OrderStatus[] = ["delivered", "cancelled"];
