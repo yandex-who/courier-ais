@@ -88,9 +88,9 @@ const s = StyleSheet.create({
   root: { flex: 1 },
   shift: { padding: 16, gap: 8, borderBottomWidth: 1, borderColor: colors.line },
   status: { fontSize: 22, fontWeight: "700" },
-  count: { fontSize: 16, color: "#444" },
+  count: { fontSize: 16, color: colors.textMuted },
   error: { color: colors.text, fontWeight: "700" },
-  hintSmall: { color: "#666" },
+  hintSmall: { color: colors.textMuted },
   hint: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
-  hintText: { fontSize: 16, color: "#666", textAlign: "center" },
+  hintText: { fontSize: 16, color: colors.textMuted, textAlign: "center" },
 });

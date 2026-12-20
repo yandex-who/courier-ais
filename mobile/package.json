@@ -3,15 +3,20 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@expo/vector-icons": "^15.0.2",
+    "@hookform/resolvers": "^7.0.24",
     "@react-navigation/native": "^7.5.2",
     "@react-navigation/native-stack": "^7.21.1",
     "expo": "~58.1.4",
+    "expo-location": "~58.0.24",
     "expo-secure-store": "~58.0.4",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
+    "react-hook-form": "^7.94.0",
     "react-native": "0.88.2",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.31.0",
+    "react-native-webview": "14.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -24,6 +29,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "gen:api": "npx --yes openapi-typescript@7 ../docs/openapi/core.json -o src/shared/api/schema.ts",
+    "gen:notify": "npx --yes openapi-typescript@7 ../docs/openapi/notify.json -o src/shared/api/notify-schema.ts",
     "mock": "npx --yes @stoplight/prism-cli@5 mock ../docs/openapi/core.json -p 4010 -h 0.0.0.0",
     "typecheck": "tsc --noEmit"
   },

@@ -56,3 +56,22 @@ export const toRow = (o: {
   recipient: o.recipient_name,
   pickup: o.pickup_text,
 });
+
+export const SIZE_LABEL = { S: "S — малая", M: "M — средняя", L: "L — большая" } as const;
+
+/** Заказ можно изменить и отменить, пока курьер его не забрал */
+export const CHANGEABLE_STATUSES: OrderStatus[] = ["created", "assigned"];
+
+export const fmtRub = (v: number) => `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ₽`;
+
+// Значения NotificationType из backend/common/enums.py (в notify.json type — просто строка)
+const NOTIFICATION_TITLE: Record<string, string> = {
+  order_created: "Заказ создан",
+  courier_assigned: "Курьер назначен",
+  courier_on_the_way: "Курьер в пути",
+  delivered: "Заказ доставлен",
+  cancelled: "Заказ отменён",
+  order_removed: "Заказ удалён",
+  eta_changed: "Время доставки изменилось",
+};
+export const notificationTitle = (type: string) => NOTIFICATION_TITLE[type] ?? "Уведомление";

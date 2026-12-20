@@ -167,5 +167,5 @@ const s = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   title: { fontSize: 22, fontWeight: "700" },
   error: { color: colors.text, fontSize: 16, fontWeight: "700" },
-  done: { fontSize: 16, color: "#666" },
+  done: { fontSize: 16, color: colors.textMuted },
 });
