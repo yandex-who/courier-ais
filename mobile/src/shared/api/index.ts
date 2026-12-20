@@ -1,6 +1,6 @@
 // Типы берём из docs/openapi/core.json: `npm run gen:api` пересоздаёт src/api/schema.ts.
 // Руками schema.ts не правим. Расхождение с контрактом — баг-репорт владельцу модуля, не костыль здесь.
-import { request } from "./client";
+import { getRefreshToken, request } from "./client";
 import type { components } from "./schema";
 
 export type Schemas = components["schemas"];
@@ -12,7 +12,13 @@ export const api = {
   register: (body: Schemas["RegisterRequest"]) =>
     request<Schemas["MeResponse"]>("POST", "/v1/auth/register", { body, auth: false }),
   me: () => request<Schemas["MeResponse"]>("GET", "/v1/auth/me"),
-  logout: () => request<unknown>("POST", "/v1/auth/logout"),
+  // Контракт: LogoutRequest.refresh_token обязателен, поэтому без refresh-токена выходить нечего
+  logout: () => {
+    const refresh_token = getRefreshToken();
+    return refresh_token
+      ? request<Schemas["LogoutResponse"]>("POST", "/v1/auth/logout", { body: { refresh_token } })
+      : Promise.resolve(null);
+  },
 
   // --- заказы клиента ---
   orders: (page = 1, pageSize = 100) =>

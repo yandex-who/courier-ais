@@ -61,7 +61,7 @@ export default function RegisterScreen(_: Props) {
       <Field label="Имя" value={name} onChangeText={setName} autoCapitalize="words" error={errors.name} />
       <Field label="Email" keyboardType="email-address" value={email} onChangeText={setEmail} error={errors.email} />
       <Field label="Телефон" keyboardType="phone-pad" value={phone} onChangeText={setPhone} error={errors.phone} />
-      <Field label="Пароль (от 12 символов)" secureTextEntry value={password} onChangeText={setPassword} error={errors.password} />
+      <Field label="Пароль (от 8 символов)" secureTextEntry value={password} onChangeText={setPassword} error={errors.password} />
       {formError ? <Text style={s.error}>{formError}</Text> : null}
       {loading ? <ActivityIndicator color={colors.text} /> : <Button color={colors.text} title="Зарегистрироваться" onPress={onSubmit} />}
     </ScrollView>
