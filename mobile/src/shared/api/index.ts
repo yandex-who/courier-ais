@@ -4,9 +4,11 @@
 import { getRefreshToken, request } from "./client";
 import type { components } from "./schema";
 import type { components as notifyComponents } from "./notify-schema";
+import type { components as trackingComponents } from "./tracking-schema";
 
 export type Schemas = components["schemas"];
 export type NotifySchemas = notifyComponents["schemas"];
+export type TrackingSchemas = trackingComponents["schemas"];
 
 export const api = {
   // --- identity (Макар, /v1/auth/*) ---
@@ -54,4 +56,9 @@ export const api = {
     request<Schemas["CourierOrderResponse"]>("POST", `/v1/couriers/orders/${id}/status`, { body: { target_status } }),
   refuseOrder: (id: number, reason: string) =>
     request<Schemas["CourierOrderResponse"]>("POST", `/v1/couriers/orders/${id}/refuse`, { body: { reason } }),
+
+  // --- tracking (геопозиция курьера, через Nginx: /v1/tracking) ---
+  // Пакет до 1000 точек; дубли по (courier_id, recorded_at) отбрасывает сервер
+  trackingBatch: (points: TrackingSchemas["TrackPointPublicIn"][]) =>
+    request<TrackingSchemas["TrackPointBatchResult"]>("POST", "/v1/tracking/points/batch", { body: { points } }),
 };

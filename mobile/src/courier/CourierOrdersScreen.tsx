@@ -9,6 +9,7 @@ import { ApiError } from "../shared/api/client";
 import { FINAL_STATUSES, Row, SHIFT_LABEL, ShiftStatus, toRow } from "../shared/domain";
 import { useHeader } from "../shared/useHeader";
 import { colors } from "../shared/theme";
+import { useCourierTracking } from "./useCourierTracking";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
 
@@ -57,11 +58,25 @@ export default function CourierOrdersScreen({ navigation }: Props) {
   // Пока список не загружен (active === null), кнопку не блокируем: решит сервер (409)
   const hasActive = onShift && active !== null && active > 0;
 
+  // Геопозиция отправляется, пока курьер на смене и приложение открыто: без свежей точки
+  // dispatch не может назначить заказ (проверено на реальном core). НЭ5 ограничивает
+  // показ трека клиенту, а не передачу точки курьером.
+  const tracking = useCourierTracking(onShift);
+  const trackingText =
+    tracking.permission === "denied"
+      ? "Трекинг: нет доступа к геопозиции"
+      : tracking.permission === "unknown"
+        ? "Трекинг: запрос доступа к геопозиции…"
+        : tracking.pending > 0
+          ? `Трекинг активен · ждут отправки: ${tracking.pending}`
+          : "Трекинг активен";
+
   return (
     <View style={s.root}>
       <View style={s.shift}>
         <Text style={s.status}>{SHIFT_LABEL[shift]}</Text>
         {onShift && active !== null ? <Text style={s.count}>Активных заказов: {active}</Text> : null}
+        {onShift ? <Text style={s.tracking}>{trackingText}</Text> : null}
         {error ? <Text style={s.error}>{error}</Text> : null}
         {hasActive ? <Text style={s.hintSmall}>Завершить смену можно, когда не останется активных заказов</Text> : null}
         <BigButton
@@ -89,6 +104,7 @@ const s = StyleSheet.create({
   shift: { padding: 16, gap: 8, borderBottomWidth: 1, borderColor: colors.line },
   status: { fontSize: 22, fontWeight: "700" },
   count: { fontSize: 16, color: colors.textMuted },
+  tracking: { fontSize: 13, color: colors.textFaint },
   error: { color: colors.text, fontWeight: "700" },
   hintSmall: { color: colors.textMuted },
   hint: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
