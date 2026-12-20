@@ -2,6 +2,13 @@
 // Руками schema.ts не правим. Расхождение с контрактом — баг-репорт владельцу модуля, не костыль здесь.
 import { request } from "./client";
 import type { components } from "./schema";
+import type {
+  CreateOrderRequest,
+  OrderFull,
+  OrderQuote,
+  QuoteRequest,
+  UpdateOrderRequest,
+} from "./types";
 
 export type Schemas = components["schemas"];
 
@@ -17,7 +24,14 @@ export const api = {
   // --- заказы клиента ---
   orders: (page = 1, pageSize = 100) =>
     request<Schemas["OrderListResponse"]>("GET", "/v1/orders", { query: { page, page_size: pageSize } }),
-  order: (id: number) => request<Schemas["OrderResponse"]>("GET", `/v1/orders/${id}`),
+  order: (id: number) => request<OrderFull>("GET", `/v1/orders/${id}`),
+  // POST /v1/orders/quote: предпросмотр стоимости и времени (422 — адрес не найден, 503 — геокодер недоступен)
+  quote: (body: QuoteRequest) => request<OrderQuote>("POST", "/v1/orders/quote", { body }),
+  createOrder: (body: CreateOrderRequest) => request<OrderFull>("POST", "/v1/orders", { body }),
+  // PATCH: пока заказ «Создан»/«Назначен»; после «Забран» сервер отвечает 409
+  updateOrder: (id: number, body: UpdateOrderRequest) => request<OrderFull>("PATCH", `/v1/orders/${id}`, { body }),
+  cancelOrder: (id: number, reason: string) =>
+    request<OrderFull>("POST", `/v1/orders/${id}/cancel`, { body: { reason } }),
 
   // --- курьер ---
   courierOrders: () => request<Schemas["CourierOrdersListResponse"]>("GET", "/v1/couriers/orders"),

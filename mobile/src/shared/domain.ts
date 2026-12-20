@@ -55,3 +55,10 @@ export const toRow = (o: {
   recipient: o.recipient_name,
   pickup: o.pickup_text,
 });
+
+export const SIZE_LABEL = { S: "S — малая", M: "M — средняя", L: "L — большая" } as const;
+
+/** Заказ можно изменить и отменить, пока курьер его не забрал */
+export const CHANGEABLE_STATUSES: OrderStatus[] = ["created", "assigned"];
+
+export const fmtRub = (v: number) => `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ₽`;

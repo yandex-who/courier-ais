@@ -29,3 +29,28 @@ export function fieldErrors(issues: ReadonlyArray<{ path: readonly PropertyKey[]
 
 // Причина отказа/отмены: непустая, до 500 символов (RefuseOrderRequest, CancelOrderRequest)
 export const reasonSchema = z.string().trim().min(1, "Укажите причину").max(500, "Не длиннее 500 символов");
+
+// Форма заказа (АК-8): вес 0,1–30 кг, размер S/M/L, телефон получателя +7XXXXXXXXXX, комментарий до 1000.
+const WEIGHT_ERROR = "Вес — число от 0,1 до 30 кг";
+export const orderFormSchema = z.object({
+  pickup: z.string().trim().min(1, "Укажите адрес забора").max(200, "Не длиннее 200 символов"),
+  dropoff: z.string().trim().min(1, "Укажите адрес доставки").max(200, "Не длиннее 200 символов"),
+  size: z.enum(["S", "M", "L"]),
+  // вводится строкой, допускаем запятую: «2,5» → 2.5
+  weight: z
+    .string()
+    .trim()
+    .min(1, "Укажите вес")
+    .transform((v) => Number(v.replace(",", ".")))
+    .pipe(z.number(WEIGHT_ERROR).min(0.1, WEIGHT_ERROR).max(30, WEIGHT_ERROR)),
+  fragile: z.boolean(),
+  recipientName: z.string().trim().min(1, "Укажите имя получателя").max(100, "Не длиннее 100 символов"),
+  recipientPhone: phoneSchema,
+  comment: z.string().trim().max(1000, "Не длиннее 1000 символов"),
+});
+
+/** Вес из строки поля ввода или null, если это не число в допустимых границах */
+export function parseWeight(raw: string): number | null {
+  const v = Number(raw.trim().replace(",", "."));
+  return raw.trim() !== "" && Number.isFinite(v) && v >= 0.1 && v <= 30 ? v : null;
+}

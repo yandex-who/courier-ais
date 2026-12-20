@@ -13,6 +13,7 @@ import { isCourierPending } from "./src/shared/domain";
 import CourierOrderScreen from "./src/courier/CourierOrderScreen";
 import AdminNoticeScreen from "./src/shared/screens/AdminNoticeScreen";
 import OrderScreen from "./src/shared/screens/OrderScreen";
+import OrderFormScreen from "./src/client/OrderFormScreen";
 
 export type RootStackParamList = {
   Login: undefined;
@@ -21,6 +22,7 @@ export type RootStackParamList = {
   Orders: undefined;
   Order: { id: number };
   CourierOrder: { id: number };
+  OrderForm: { id?: number } | undefined; // без id — новый заказ, с id — изменение
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -50,6 +52,7 @@ function Routes() {
               <Stack.Screen name="Orders" component={Orders} options={{ title: "Заказы" }} />
               <Stack.Screen name="Order" component={OrderScreen} options={{ title: "Заказ" }} />
               <Stack.Screen name="CourierOrder" component={CourierOrderScreen} options={{ title: "Заказ" }} />
+              <Stack.Screen name="OrderForm" component={OrderFormScreen} options={{ title: "Новый заказ" }} />
             </>
           ) : (
             <>
