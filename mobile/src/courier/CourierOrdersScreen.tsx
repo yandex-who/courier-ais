@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../App";
@@ -19,11 +19,24 @@ const load = async (): Promise<Row[]> => (await api.courierOrders()).items.map(t
 export default function CourierOrdersScreen({ navigation }: Props) {
   useHeader(navigation, "Назначенные заказы");
 
-  // В контракте нет запроса «текущий статус смены», поэтому до первого переключения считаем «Не на смене»
+  // Статус смены хранится на сервере: после перезахода в аккаунт подтягиваем его,
+  // иначе экран всегда показывал бы «Не на смене» (смена при выходе не закрывается)
   const [shift, setShift] = useState<ShiftStatus>("off");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
+
+  useEffect(() => {
+    api
+      .getShift()
+      .then((r) => {
+        setShift(r.shift_status);
+        setActive(r.active_orders);
+      })
+      .catch(() => {
+        // экран не ломаем: останется «Не на смене», а сервер всё равно проверит действия
+      });
+  }, []);
 
   const onLoaded = useCallback((rows: Row[]) => {
     setActive(rows.filter((r) => !FINAL_STATUSES.includes(r.status)).length);
