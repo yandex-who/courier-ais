@@ -1,5 +1,5 @@
-// ВРЕМЕННО: типы описаны вручную по docs/openapi/core.json (quote, PATCH, OrderResponse с price_rub).
-// schema.ts в репозитории устарел; после `npm run gen:api` эти типы
+// ВРЕМЕННО: типы описаны вручную по docs/openapi/core.json (quote, PATCH, OrderResponse с price_rub)
+// и docs/openapi/notify.json. schema.ts в репозитории устарел; после `npm run gen:api` эти типы
 // нужно заменить на Schemas[...] и удалить этот файл.
 import type { components } from "./schema";
 
@@ -44,3 +44,14 @@ export type OrderFull = {
   created_at: string;
   updated_at: string;
 };
+
+// notify.json
+export type NotificationOut = {
+  id: number;
+  order_id: number;
+  type: string; // в схеме просто строка; значения — NotificationType из backend/common/enums.py
+  text: string;
+  created_at: string;
+  is_read: boolean;
+};
+export type NotificationList = { items: NotificationOut[]; unread_count: number };

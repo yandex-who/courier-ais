@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useCallback, useState } from "react";
 import { StyleSheet, View } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../App";
 import { api } from "../shared/api";
@@ -12,9 +13,21 @@ type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
 
 const load = async (): Promise<Row[]> => (await api.orders()).items.map(toRow);
 
-// M14 «Мобильное приложение: режим клиента» — список заказов клиента и создание заказа
+// M14 «Мобильное приложение: режим клиента» — список заказов клиента, создание заказа, уведомления
 export default function OrdersScreen({ navigation }: Props) {
   useHeader(navigation, "Мои заказы");
+  const [unread, setUnread] = useState(0);
+
+  // Счётчик непрочитанных: при открытии и возврате на экран; недоступность notify экран не ломает
+  useFocusEffect(
+    useCallback(() => {
+      api
+        .notifications({ limit: 1 })
+        .then((r) => setUnread(r.unread_count))
+        .catch(() => setUnread(0));
+    }, []),
+  );
+
   return (
     <View style={s.root}>
       <View style={s.list}>
@@ -22,6 +35,11 @@ export default function OrdersScreen({ navigation }: Props) {
       </View>
       <View style={s.bar}>
         <BigButton title="Новый заказ" onPress={() => navigation.navigate("OrderForm")} />
+        <BigButton
+          title={unread > 0 ? `Уведомления (${unread})` : "Уведомления"}
+          kind="secondary"
+          onPress={() => navigation.navigate("Notifications")}
+        />
       </View>
     </View>
   );

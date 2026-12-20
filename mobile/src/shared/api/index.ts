@@ -4,6 +4,7 @@ import { request } from "./client";
 import type { components } from "./schema";
 import type {
   CreateOrderRequest,
+  NotificationList,
   OrderFull,
   OrderQuote,
   QuoteRequest,
@@ -32,6 +33,14 @@ export const api = {
   updateOrder: (id: number, body: UpdateOrderRequest) => request<OrderFull>("PATCH", `/v1/orders/${id}`, { body }),
   cancelOrder: (id: number, reason: string) =>
     request<OrderFull>("POST", `/v1/orders/${id}/cancel`, { body: { reason } }),
+
+  // --- уведомления (notify, через Nginx: /v1/notifications) ---
+  notifications: (opts: { unread?: boolean; limit?: number; beforeId?: number } = {}) =>
+    request<NotificationList>("GET", "/v1/notifications", {
+      query: { unread: opts.unread ? "true" : undefined, limit: opts.limit, before_id: opts.beforeId },
+    }),
+  markNotificationRead: (id: number) => request<void>("POST", `/v1/notifications/${id}/read`),
+  markAllNotificationsRead: () => request<{ marked: number }>("POST", "/v1/notifications/read-all"),
 
   // --- курьер ---
   courierOrders: () => request<Schemas["CourierOrdersListResponse"]>("GET", "/v1/couriers/orders"),
