@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 // Правила зеркалят серверные (core.json: RegisterRequest) и словарь данных (АК-5, АК-8).
+// Пароль: сервер требует не меньше PASSWORD_MIN_LENGTH (по умолчанию 8; конфиг core допускает только ≥ 8),
+// поэтому здесь 8 — та же нижняя граница, что в контракте.
 export const emailSchema = z.string().trim().email("Некорректный email");
 export const phoneSchema = z.string().regex(/^\+7\d{10}$/, "Телефон в формате +7XXXXXXXXXX");
 

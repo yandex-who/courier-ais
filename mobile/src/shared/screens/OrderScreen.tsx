@@ -5,6 +5,7 @@ import { RootStackParamList } from "../../../App";
 import { api, Schemas } from "../api";
 import InfoRow from "../components/InfoRow";
 import { fmtDate, STATUS_LABEL } from "../domain";
+import { colors } from "../theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Order">;
 type Order = Schemas["OrderResponse"];
@@ -40,11 +41,11 @@ export default function OrderScreen({ route }: Props) {
     return (
       <View style={s.center}>
         <Text>{error}</Text>
-        <Button title="Повторить" onPress={() => void load()} />
+        <Button color={colors.text} title="Повторить" onPress={() => void load()} />
       </View>
     );
   }
-  if (!order) return <ActivityIndicator style={{ marginTop: 40 }} />;
+  if (!order) return <ActivityIndicator color={colors.text} style={{ marginTop: 40 }} />;
 
   return (
     <ScrollView contentContainerStyle={s.container}>

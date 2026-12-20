@@ -8,6 +8,7 @@ import OrdersListView from "../shared/components/OrdersListView";
 import { ApiError } from "../shared/api/client";
 import { FINAL_STATUSES, Row, SHIFT_LABEL, ShiftStatus, toRow } from "../shared/domain";
 import { useHeader } from "../shared/useHeader";
+import { colors } from "../shared/theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
 
@@ -85,10 +86,10 @@ export default function CourierOrdersScreen({ navigation }: Props) {
 
 const s = StyleSheet.create({
   root: { flex: 1 },
-  shift: { padding: 16, gap: 8, borderBottomWidth: 1, borderColor: "#eee" },
+  shift: { padding: 16, gap: 8, borderBottomWidth: 1, borderColor: colors.line },
   status: { fontSize: 22, fontWeight: "700" },
   count: { fontSize: 16, color: "#444" },
-  error: { color: "crimson" },
+  error: { color: colors.text, fontWeight: "700" },
   hintSmall: { color: "#666" },
   hint: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   hintText: { fontSize: 16, color: "#666", textAlign: "center" },

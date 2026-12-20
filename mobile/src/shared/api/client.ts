@@ -26,6 +26,11 @@ export function setTokens(next: Tokens | null) {
   tokens = next;
 }
 
+/** Refresh-токен текущей сессии: по контракту он обязателен в теле POST /v1/auth/logout. */
+export function getRefreshToken(): string | null {
+  return tokens?.refresh ?? null;
+}
+
 export function setAuthHooks(next: AuthHooks) {
   hooks = next;
 }
@@ -37,14 +42,26 @@ const NO_REFRESH_PATHS = ["/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout
 const SESSION_EXPIRED = "Сессия истекла. Войдите снова";
 const UNAVAILABLE = "Нет связи с сервером";
 
+// 409 настоящего core: тело {code, current_status, reason}, reason по-английски — показываем свой текст по code
+const CONFLICT_TEXT: Record<string, string> = {
+  order_not_refusable: "Отказаться уже нельзя: заказ забран",
+  order_not_editable: "Заказ уже забран, изменить его нельзя",
+  invalid_transition: "Недопустимый переход статуса: данные изменились",
+  courier_off_shift: "Вы не на смене",
+  courier_limit_reached: "Достигнут лимит активных заказов",
+  order_not_assignable: "Заказ уже нельзя назначить",
+};
+
 function messageFrom(status: number, body: unknown): string {
-  const detail = (body as { detail?: unknown } | null)?.detail;
-  if (typeof detail === "string") return detail;
-  if (status === 422) return "Проверьте введённые данные";
+  const b = body as { detail?: unknown; code?: unknown } | null;
+  // 403/404/5xx: detail настоящего сервера — английский технический текст, пользователю его не показываем
   if (status === 403) return "Недостаточно прав"; // 403 ≠ 401: сессию не сбрасываем
   if (status === 404) return "Не найдено";
-  if (status === 409) return "Действие уже недоступно: данные изменились";
   if (status >= 500) return "Ошибка сервера, попробуйте позже";
+  if (status === 409 && typeof b?.code === "string" && CONFLICT_TEXT[b.code]) return CONFLICT_TEXT[b.code];
+  if (typeof b?.detail === "string") return b.detail;
+  if (status === 422) return "Проверьте введённые данные";
+  if (status === 409) return "Действие уже недоступно: данные изменились";
   return `Ошибка ${status}`;
 }
 

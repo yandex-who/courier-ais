@@ -8,6 +8,7 @@ import BigButton from "../shared/components/BigButton";
 import InfoRow from "../shared/components/InfoRow";
 import ReasonModal from "../shared/components/ReasonModal";
 import { FINAL_STATUSES, NEXT_STATUS, STATUS_LABEL } from "../shared/domain";
+import { colors } from "../shared/theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "CourierOrder">;
 type Order = Schemas["CourierOrderResponse"];
@@ -22,23 +23,20 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
   const [refusing, setRefusing] = useState(false);
   const [refuseError, setRefuseError] = useState<string | null>(null);
 
-  // В API курьера нет запроса одного заказа — берём его из списка назначенных
   // soft: после 409 неудачная перезагрузка (нет сети) не должна затирать текст ошибки действия
   const load = useCallback(
     async (soft = false): Promise<boolean> => {
       if (!soft) setLoadError(null);
       try {
-        const { items } = await api.courierOrders();
-        const found = items.find((o) => o.id === id);
-        if (!found) {
-          // заказ снят с курьера — это окончательный ответ, показываем его всегда
+        setOrder(await api.courierOrder(id));
+        setLoadError(null);
+        return true;
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          // заказ снят с курьера или не его — окончательный ответ, показываем всегда
           setLoadError("Заказ больше не назначен вам");
           return true;
         }
-        setLoadError(null);
-        setOrder(found);
-        return true;
-      } catch (e) {
         if (!soft) setLoadError(e instanceof Error ? e.message : "Не удалось загрузить заказ");
         return false;
       }
@@ -63,7 +61,7 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
   // На устройстве без звонилки openURL отклоняется: ловим и подсказываем номер
   const call = async (phone: string) => {
     try {
-      await Linking.openURL(`foo://bar`);
+      await Linking.openURL(`tel:${phone}`);
     } catch {
       setActionError(`Не удалось начать звонок. Номер получателя: ${phone}`);
     }
@@ -115,7 +113,7 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
       </View>
     );
   }
-  if (!order) return <ActivityIndicator style={{ marginTop: 40 }} />;
+  if (!order) return <ActivityIndicator color={colors.text} style={{ marginTop: 40 }} />;
 
   const finished = FINAL_STATUSES.includes(order.status);
 
@@ -168,6 +166,6 @@ const s = StyleSheet.create({
   container: { padding: 16, gap: 14 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   title: { fontSize: 22, fontWeight: "700" },
-  error: { color: "crimson", fontSize: 16 },
+  error: { color: colors.text, fontSize: 16, fontWeight: "700" },
   done: { fontSize: 16, color: "#666" },
 });
