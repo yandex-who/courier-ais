@@ -15,7 +15,13 @@ export const registerSchema = z.object({
   name: z.string().trim().min(1, "Введите имя").max(100, "Не длиннее 100 символов"),
   email: emailSchema,
   phone: phoneSchema,
-  password: z.string().min(8, "Пароль не короче 8 символов").max(128, "Не длиннее 128 символов"),
+  // Та же проверка, что на сервере: длина >= PASSWORD_MIN_LENGTH и обязательно буквы и цифры
+  password: z
+    .string()
+    .min(8, "Пароль не короче 8 символов")
+    .max(128, "Не длиннее 128 символов")
+    .regex(/[A-Za-zА-Яа-я]/, "Пароль должен содержать хотя бы одну букву")
+    .regex(/\d/, "Пароль должен содержать хотя бы одну цифру"),
   role: z.enum(["client", "courier"]),
 });
 
