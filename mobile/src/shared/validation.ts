@@ -34,6 +34,8 @@ export const reasonSchema = z.string().trim().min(1, "Укажите причи�
 
 // Форма заказа (АК-8): вес 0,1–30 кг, размер S/M/L, телефон получателя +7XXXXXXXXXX, комментарий до 1000.
 const WEIGHT_ERROR = "Вес — число от 0,1 до 30 кг";
+// Только цифры с необязательной дробной частью («2,5», «2.5»): без «1e1», «0x10», «-3» и пробелов внутри
+const WEIGHT_RE = /^\d+([.,]\d+)?$/;
 export const orderFormSchema = z.object({
   pickup: z.string().trim().min(1, "Укажите адрес забора").max(200, "Не длиннее 200 символов"),
   dropoff: z.string().trim().min(1, "Укажите адрес доставки").max(200, "Не длиннее 200 символов"),
@@ -43,6 +45,7 @@ export const orderFormSchema = z.object({
     .string()
     .trim()
     .min(1, "Укажите вес")
+    .regex(WEIGHT_RE, WEIGHT_ERROR)
     .transform((v) => Number(v.replace(",", ".")))
     .pipe(z.number(WEIGHT_ERROR).min(0.1, WEIGHT_ERROR).max(30, WEIGHT_ERROR)),
   fragile: z.boolean(),
@@ -53,6 +56,8 @@ export const orderFormSchema = z.object({
 
 /** Вес из строки поля ввода или null, если это не число в допустимых границах */
 export function parseWeight(raw: string): number | null {
-  const v = Number(raw.trim().replace(",", "."));
-  return raw.trim() !== "" && Number.isFinite(v) && v >= 0.1 && v <= 30 ? v : null;
+  const text = raw.trim();
+  if (!WEIGHT_RE.test(text)) return null;
+  const v = Number(text.replace(",", "."));
+  return v >= 0.1 && v <= 30 ? v : null;
 }
