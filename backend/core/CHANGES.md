@@ -698,3 +698,86 @@ zod-схема (`mobile/src/shared/validation.ts`) пускает пароли �
   diff — description поля password.
 - После вливания в `mobile/` выполните `npm run gen:api` — замечание №4
   закроется само (типы перегенерируются из нового core.json).
+
+---
+
+# CHANGES — модуль partners: партнёрская API-интеграция (v0.9.1 → v0.10.0)
+
+M4 (задачи 14–15 плана): регистрация партнёра и тестовый ключ (показ один
+раз), создание заказа с идемпотентностью по `external_id`, статус, отмена,
+лимит запросов в Redis; пакетное создание до 50, адрес вебхука, перевыпуск
+ключа. Заглушки `partners/api.py` v0 удалены — модуль реален целиком.
+
+Контракты `common/event_models.py` НЕ менялись: партнёрские заказы
+публикуют существующие события (`order.created`, `order.status_changed`)
+со снимком `OrderSnapshot` (source="partner", partner_id заполнен) —
+новых событий не появилось, PR идёт без метки contract-change.
+
+## Миграция БД
+
+`0003_partner_api_keys`: `+ partners.webhook_secret` (String(64), nullable)
+и комментарий на `partners.api_key` — отныне там sha256-хэш ключа
+X-API-Key, сам ключ не хранится. Легаси-строк с открытым ключом в проде
+нет (модуль был заглушкой); тестовые сиды с прямым ключом аутентификацию
+после миграции не проходят — лечится `POST /v1/partners/key/reissue`.
+
+## Новые файлы
+
+| Файл | Назначение |
+|---|---|
+| `app/modules/partners/security.py` | генерация ключей (`pk_test_/pk_live_` + 32hex) и секретов вебхука; sha256-хэш ключа |
+| `app/modules/partners/rate_limit.py` | лимит ≈100 req/мин: fixed window в Redis, in-memory fallback (как RevocationStore) |
+| `alembic/versions/0003_partner_api_keys.py` | webhook_secret + семантика api_key=хэш |
+| `tests/partners/conftest.py` | хелперы: регистрация через API, статус партнёра в БД, FakeGeocoder |
+| `tests/partners/test_partners_keys.py` | регистрация (хэш в БД, показ один раз), 401/403, перевыпуск: старый ключ умирает, approve → pk_live |
+| `tests/partners/test_partners_orders.py` | идемпотентность (200 на повтор, одно событие), is_test (НЭ8), pending→403, геокодинг, батч 50/51/дубль/частичный успех, статусы, отмена, вебхук/склад |
+| `tests/partners/test_partners_rate_limit.py` | 429 на исчерпании, квота на невалидные запросы, лимит на партнёра, окно; юнит in-memory лимитера |
+
+## Изменённые файлы
+
+| Файл | Что изменило |
+|---|---|
+| `app/modules/partners/api.py` | заглушки v0 удалены: `get_current_partner` (401/403 по статусу), `…_rate_limited` (429), все эндпойнты реальные (register, reissue, orders, batch, статус по id/external_id, cancel, webhook, warehouse) |
+| `app/modules/partners/schemas.py` | + `PartnerRegisterRequest`, `PartnerKeyResponse`, `ReissueKeyResponse`, `PartnerAddressInput` (координаты опциональны → геокодер), `PartnerOrdersListResponse`, `PartnerStatusResponse`; `is_test` в ответах; webhook_url — только https |
+| `app/modules/partners/service.py` | реализация: идемпотентность (проверка external_id + IntegrityError-гонка), is_test по ключу/телу, pending→403 partner_pending, транзакция «строка+журнал+order.created», отмена (FOR UPDATE, до «Забран», order.status_changed), батч с построчным результатом, reissue атомарно |
+| `app/modules/partners/repository.py` | get_by_api_key (по хэшу), get_by_id_for_update, get_order_by_external_id/for_update, list_orders (свои, фильтр статусов, пагинация) |
+| `app/db/models.py` | `Partner.webhook_secret`; `api_key` — sha256-хэш (комментарий) |
+| `app/config.py` | + `PARTNER_RATE_LIMIT` (100), `PARTNER_RATE_WINDOW_SECONDS` (60), `PARTNER_REDIS_URL` (fallback → REVOCATION_REDIS_URL) + валидация в validate_config |
+| `app/main.py` | версия 0.10.0; описание партнёрского модуля в OpenAPI; «Заглушки» — убрано |
+| `README.md` | секция «Модуль partners (M4)»: эндпойнты, ошибки, ключи, лимит, НЭ8 |
+| `pyproject.toml` | версия 0.10.0 |
+
+## Решения, которые стоит проверить на ревью
+
+1. **Лимит считывается после аутентификации и до бизнес-логики** — иначе
+   чужим именем можно жечь чужую квоту; тест `test_limit_counts_invalid_…`.
+2. **Идемпотентный повтор — 200, не 201**: внешний номер уже существует →
+   возвращаем существующий заказ; дубль гонки ловит `uq_orders_partner_external`,
+   catch IntegrityError → перечитывание.
+3. **Дубли external_id внутри одного батча** не «молча первый» — строка
+   `failed` с `duplicate_in_batch`: партнёр должен видеть конфликт.
+4. **is_test не снимается телом**: pk_test-ключ создаёт тестовый заказ,
+   даже если партнёр прислал `is_test=false` (НЭ8 — ключ решает).
+5. **Секрет вебхука хранится открытым текстом** (не хэшем): его читает
+   подписывающий notify; хэш, как у api_key, не подходит.
+6. **Фиксированное окно лимита**: на стыке окон возможен пик до 2×LIMIT
+   за 60 с — осознанное упрощение для «≈100 req/мин».
+
+## Env-переменные (новых обязательных нет)
+
+```
+PARTNER_RATE_LIMIT=100            # лимит запросов партнёра в минуту
+PARTNER_RATE_WINDOW_SECONDS=60
+PARTNER_REDIS_URL=                # пусто → REVOCATION_REDIS_URL → in-memory
+```
+
+Зависимостей новых нет (redis уже в pyproject); docker-compose core ничего
+нового не требует (Redis уже поднят для отзыва токенов).
+
+## Итоги
+
+- Тесты: core **416 passed** (было 379; +37 партнёрских), регрессий нет.
+- `core.json` перегенерирован: +9 путей /v1/partners/* (49 путей всего),
+  `/internal` как и раньше скрыт.
+- Миграция 0003 идёт и на чистой, и на существующей базе
+  (`alembic upgrade head` в Dockerfile при старте).

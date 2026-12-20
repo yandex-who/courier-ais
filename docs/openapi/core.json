@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Курьерская АИС: Ядро",
-    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.8):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена (клиент — своя до «Забран», админ — любая, кроме «Доставлен»), расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту активных заказов (по умолчанию 10) при каждой мутации заказа, публикуется courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения + флаг degraded — нет свежих координат из tracking, при недоступности tracking не 500), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- admin (M5): заявки курьеров и партнёров (approve/reject), блокировка/разблокировка (заказы «Назначен» возвращаются в «Создан»), ручное переназначение (auto_assign_disabled, ФТ-44), проблемные заказы, дашборд, поиск по номеру/телефону/адресу, история заказа;\n- reports (M6): агрегаты за период и CSV с UTF-8 BOM — только по не-тестовым заказам (НЭ8);\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушки (помечены «(заглушка)»): модуль partners (M4). Геопозиция курьера — сервис tracking (POST /v1/tracking/points).",
-    "version": "0.8.0"
+    "description": "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, администрирование, отчётность.\n\nРеальная логика (v0.10):\n- identity: register/login/refresh/logout/me;\n- orders: создание (заказ + история + order.created одной транзакцией), карточка, списки (активные/история), PATCH до «Забран», отмена (клиент — своя до «Забран», админ — любая, кроме «Доставлен»), расчёт стоимости/ETA (/quote);\n- назначение и полный цикл статусов: POST /v1/couriers/orders/{id}/status, отказ курьера (order.released); события публикует OutboxRelay;\n- смены курьеров: POST /v1/couriers/shift/start|end и GET /v1/couriers/shift меняют/показывают shift_status; «Занят/Свободен» пересчитывается по лимиту активных заказов (по умолчанию 10) при каждой мутации заказа, публикуется courier.shift_changed;\n- внутренние ручки для dispatch/tracking/notify: couriers/available (кандидаты автоназначения + флаг degraded — нет свежих координат из tracking, при недоступности tracking не 500), assign с валидацией курьера и заказа (200/409/404, FOR UPDATE), pending, participant, активные заказы курьера, users/{id}/contacts — скрыты из OpenAPI;\n- admin (M5): заявки курьеров и партнёров (approve/reject), блокировка/разблокировка (заказы «Назначен» возвращаются в «Создан»), ручное переназначение (auto_assign_disabled, ФТ-44), проблемные заказы, дашборд, поиск по номеру/телефону/адресу, история заказа;\n- reports (M6): агрегаты за период и CSV с UTF-8 BOM — только по не-тестовым заказам (НЭ8);\n- partners (M4): регистрация (заявка pending + тестовый ключ, показывается один раз; в БД — sha256-хэш), создание заказа (идемпотентность по (partner_id, external_id): повтор — 200 с тем же заказом), пакетное создание до 50 с построчным результатом, статус/списки/отмена партнёром (до «Забран», Initiator.PARTNER), вебхук-url (только https) и склад, перевыпуск ключа атомарно; аутентификация по X-API-Key: заблокированный — 403, лимит ≈100 req/мин — 429; тестовый ключ (pk_test_*) → is_test=true — заказ не назначается курьерам и не попадает в отчёты (НЭ8);\n- courier_user_id (users.id) во всех событиях с курьером и previous_courier_user_id в order.released — для notify.\n\nЗаглушек нет. Геопозиция курьера — сервис tracking (POST /v1/tracking/points).",
+    "version": "0.10.0"
   },
   "paths": {
     "/v1/auth/register": {
@@ -1285,16 +1285,59 @@
         }
       }
     },
-    "/v1/partners/orders": {
+    "/v1/partners/register": {
       "post": {
         "tags": [
           "partners"
         ],
-        "summary": "Создать заказ от партнёра",
-        "operationId": "create_partner_order_v1_partners_orders_post",
+        "summary": "Регистрация партнёра (заявка + тестовый ключ)",
+        "description": "Создаёт заявку партнёра в статусе `pending` и выдаёт ТЕСТОВЫЙ ключ\n`pk_test_…` + секрет вебхука — оба показываются РОВНО один раз, в этом\nответе: ключ сохраняется только у партнёра, в БД остаётся sha256-хэш.\n\nПока заявка не одобрена админом (`POST /v1/admin/partners/{id}/approve`,\nM5), партнёр может создавать только тестовые заказы (is_test=true).\nПосле одобрения перевыпуск ключа (`POST /v1/partners/key/reissue`) даёт\nрабочий ключ `pk_live_…`.\n\nwebhook_url — только https.",
+        "operationId": "register_partner_v1_partners_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartnerRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerKeyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/key/reissue": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Перевыпуск ключа (атомарно)",
+        "description": "Старый ключ и секрет вебхука умирают в тот же момент. Новый ключ\nнаследует тип по статусу партнёра: pending — `pk_test_…`, active —\n`pk_live_…`. Показывается РОВНО один раз — в этом ответе; скопируйте.\n\nАутентификация — по ещё живому старому ключу.",
+        "operationId": "reissue_key_v1_partners_key_reissue_post",
         "parameters": [
           {
-            "name": "x-api-key",
+            "name": "X-API-Key",
             "in": "header",
             "required": false,
             "schema": {
@@ -1307,7 +1350,60 @@
                 }
               ],
               "examples": [
-                "pk_test_abc123"
+                "pk_test_c0ffee…"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReissueKeyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Создать заказ от партнёра (идемпотентно по external_id)",
+        "description": "Повторный запрос с тем же `external_id` возвращает СОЗДАННЫЙ РАНЕЕ заказ\n(200, не 201) — дубля не создаёт (уникальный индекс `(partner_id,\nexternal_id)`).\n\nКлюч `pk_test_…` (или `is_test=true`) создаёт тестовый заказ: он не\nназначается курьерам и не попадает в отчёты (НЭ8).\n\nАдреса: если `lat`/`lon` не переданы — координаты подбирает геокодер;\nадрес не определён — 422 `address_not_geocoded`.\n\nПартнёр в `pending` может создавать только тестовые заказы: рабочий\nзапрос (pk_live + is_test=false) — 403 `partner_pending`.",
+        "operationId": "create_partner_order_v1_partners_orders_post",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_c0ffee…"
               ],
               "title": "X-Api-Key"
             }
@@ -1345,18 +1441,63 @@
             }
           }
         }
-      }
-    },
-    "/v1/partners/orders/batch": {
-      "post": {
+      },
+      "get": {
         "tags": [
           "partners"
         ],
-        "summary": "Пакетное создание заказов",
-        "operationId": "batch_create_partner_orders_v1_partners_orders_batch_post",
+        "summary": "Свои заказы (активные / история / все)",
+        "operationId": "list_partner_orders_v1_partners_orders_get",
         "parameters": [
           {
-            "name": "x-api-key",
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "только активные",
+              "default": false,
+              "title": "Active"
+            },
+            "description": "только активные"
+          },
+          {
+            "name": "history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "только завершённые",
+              "default": false,
+              "title": "History"
+            },
+            "description": "только завершённые"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "X-API-Key",
             "in": "header",
             "required": false,
             "schema": {
@@ -1369,7 +1510,60 @@
                 }
               ],
               "examples": [
-                "pk_test_abc123"
+                "pk_test_c0ffee…"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerOrdersListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders/batch": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Пакетное создание заказов (до 50)",
+        "description": "Построчный результат: `created` + `failed` (external_id, код, причина);\nчастичный успех допустим. Батч больше 50 — 422 целиком (схема запроса).\nДубли `external_id` внутри одного батча — в `failed` c кодом\n`duplicate_in_batch`. Идемпотентные повторы (уже созданные external_id) —\nв `created`, как успешные строки.",
+        "operationId": "batch_create_partner_orders_v1_partners_orders_batch_post",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_c0ffee…"
               ],
               "title": "X-Api-Key"
             }
@@ -1409,13 +1603,13 @@
         }
       }
     },
-    "/v1/partners/orders/{order_id}/cancel": {
-      "post": {
+    "/v1/partners/orders/{order_id}": {
+      "get": {
         "tags": [
           "partners"
         ],
-        "summary": "Отменить заказ (партнёром)",
-        "operationId": "cancel_partner_order_v1_partners_orders__order_id__cancel_post",
+        "summary": "Статус заказа по id",
+        "operationId": "get_partner_order_v1_partners_orders__order_id__get",
         "parameters": [
           {
             "name": "order_id",
@@ -1427,7 +1621,7 @@
             }
           },
           {
-            "name": "x-api-key",
+            "name": "X-API-Key",
             "in": "header",
             "required": false,
             "schema": {
@@ -1440,7 +1634,131 @@
                 }
               ],
               "examples": [
-                "pk_test_abc123"
+                "pk_test_c0ffee…"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders/external/{external_id}": {
+      "get": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Статус заказа по external_id (интеграционный поллинг)",
+        "description": "Основная ручка опроса статуса внешней ИС: она знает только свой external_id.",
+        "operationId": "get_partner_order_by_external_v1_partners_orders_external__external_id__get",
+        "parameters": [
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "External Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_c0ffee…"
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/partners/orders/{order_id}/cancel": {
+      "post": {
+        "tags": [
+          "partners"
+        ],
+        "summary": "Отменить заказ (партнёром)",
+        "description": "Отмена своего заказа в статусах `created`/`assigned` (до «Забран»),\nпричина обязательна. После «Забран» — 409 `invalid_transition`.\nЧужой заказ — 404.",
+        "operationId": "cancel_partner_order_v1_partners_orders__order_id__cancel_post",
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          },
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "examples": [
+                "pk_test_c0ffee…"
               ],
               "title": "X-Api-Key"
             }
@@ -1462,7 +1780,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PartnerOrderResponse"
+                  "$ref": "#/components/schemas/PartnerStatusResponse"
                 }
               }
             }
@@ -1486,10 +1804,11 @@
           "partners"
         ],
         "summary": "Обновить URL вебхука",
+        "description": "Только https. Сам секрет подписи не меняется — только URL, куда шлёт notify.",
         "operationId": "update_webhook_v1_partners_webhook_put",
         "parameters": [
           {
-            "name": "x-api-key",
+            "name": "X-API-Key",
             "in": "header",
             "required": false,
             "schema": {
@@ -1502,7 +1821,7 @@
                 }
               ],
               "examples": [
-                "pk_test_abc123"
+                "pk_test_c0ffee…"
               ],
               "title": "X-Api-Key"
             }
@@ -1524,9 +1843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Update Webhook V1 Partners Webhook Put"
+                  "$ref": "#/components/schemas/PartnerKeyResponse"
                 }
               }
             }
@@ -1553,7 +1870,7 @@
         "operationId": "update_warehouse_v1_partners_warehouse_put",
         "parameters": [
           {
-            "name": "x-api-key",
+            "name": "X-API-Key",
             "in": "header",
             "required": false,
             "schema": {
@@ -1566,7 +1883,7 @@
                 }
               ],
               "examples": [
-                "pk_test_abc123"
+                "pk_test_c0ffee…"
               ],
               "title": "X-Api-Key"
             }
@@ -4143,6 +4460,72 @@
         "title": "Parcel",
         "description": "Параметры посылки. Вес — как в мобильной форме: 0,1–30 кг (АК-8)."
       },
+      "PartnerAddressInput": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text",
+            "examples": [
+              "Лиговский пр., д. 50"
+            ]
+          },
+          "lat": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 90.0,
+                "minimum": -90.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lat",
+            "examples": [
+              59.92
+            ]
+          },
+          "lon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 180.0,
+                "minimum": -180.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lon",
+            "examples": [
+              30.36
+            ]
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra",
+            "examples": [
+              "склад 2"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "PartnerAddressInput",
+        "description": "Адрес в партнёрском заказе: как AddressInput клиента — текст\nобязателен, координаты опциональны (их доберёт геокодер; в БД и\nсобытиях лежит Address из common.event_models с lat/lon)."
+      },
       "PartnerBatchCreateRequest": {
         "properties": {
           "orders": {
@@ -4150,7 +4533,7 @@
               "$ref": "#/components/schemas/PartnerOrderCreateRequest"
             },
             "type": "array",
-            "maxItems": 100,
+            "maxItems": 50,
             "minItems": 1,
             "title": "Orders"
           }
@@ -4160,7 +4543,7 @@
           "orders"
         ],
         "title": "PartnerBatchCreateRequest",
-        "description": "Пакетное создание заказов от партнёра."
+        "description": "Пакетное создание заказов от партнёра (задача 15).\n\nДо 50 заказов (BATCH_MAX_SIZE); 51-й и дальше — 422 целиком (батч не\nрежется автоматически: партнёр делит сам, построчный результат с\nчастичным успехом — внутри допустимого размера)."
       },
       "PartnerBatchCreateResponse": {
         "properties": {
@@ -4184,6 +4567,7 @@
           },
           "total_created": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Total Created",
             "examples": [
               1
@@ -4191,6 +4575,7 @@
           },
           "total_failed": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Total Failed",
             "default": 0,
             "examples": [
@@ -4204,13 +4589,14 @@
           "total_created"
         ],
         "title": "PartnerBatchCreateResponse",
-        "description": "Ответ на пакетное создание заказов."
+        "description": "Ответ на пакетное создание: построчный результат.\n\ncreated — созданные (и идемпотентные повторы external_id); failed —\nстроки с external_id и причиной отказа (геокодер/валидация),\nчастичный успех допустим. Дубли external_id внутри одного батча —\nв failed с duplicate_in_batch: партнёр должен видеть конфликт,\nа не получить два заказа."
       },
       "PartnerCancelRequest": {
         "properties": {
           "reason": {
             "type": "string",
             "maxLength": 500,
+            "minLength": 1,
             "title": "Reason",
             "examples": [
               "Отмена клиентом магазина"
@@ -4222,7 +4608,57 @@
           "reason"
         ],
         "title": "PartnerCancelRequest",
-        "description": "Отмена заказа партнёром."
+        "description": "Отмена заказа партнёром: причина обязательна (как у клиента)."
+      },
+      "PartnerKeyResponse": {
+        "properties": {
+          "partner_id": {
+            "type": "integer",
+            "title": "Partner Id",
+            "examples": [
+              5
+            ]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Магазин «Ромашка»"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "examples": [
+              "pending",
+              "active"
+            ]
+          },
+          "api_key": {
+            "type": "string",
+            "title": "Api Key",
+            "examples": [
+              "pk_test_0123456789abcdef0123456789abcdef"
+            ]
+          },
+          "webhook_secret": {
+            "type": "string",
+            "title": "Webhook Secret",
+            "examples": [
+              "3f44c9b58c6f1e0d1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "partner_id",
+          "name",
+          "status",
+          "api_key",
+          "webhook_secret"
+        ],
+        "title": "PartnerKeyResponse",
+        "description": "Выдача ключа: показывается РОВНО один раз — сейчас и скопировать.\n\napi_key — сам ключ (в БД останется только хэш); webhook_secret —\nсекрет подписи исходящих вебхуков (X-Signature: HMAC-SHA256\nсырое тело, секрет; шлёт notify). Оба значения не запрашиваются\nповторно из API: утерянный ключ — перевыпуск."
       },
       "PartnerModerationResponse": {
         "properties": {
@@ -4267,16 +4703,17 @@
           "external_id": {
             "type": "string",
             "maxLength": 100,
+            "minLength": 1,
             "title": "External Id",
             "examples": [
               "SHOP-2050"
             ]
           },
           "pickup": {
-            "$ref": "#/components/schemas/Address"
+            "$ref": "#/components/schemas/PartnerAddressInput"
           },
           "dropoff": {
-            "$ref": "#/components/schemas/Address"
+            "$ref": "#/components/schemas/PartnerAddressInput"
           },
           "parcel": {
             "$ref": "#/components/schemas/Parcel"
@@ -4317,7 +4754,7 @@
           "recipient"
         ],
         "title": "PartnerOrderCreateRequest",
-        "description": "Создание одного заказа от партнёра через API."
+        "description": "Создание одного заказа от партнёра через API.\n\nИдемпотентность — по (partner_id, external_id): повторный запрос\nс тем же external_id возвращает СОЗДАННЫЙ РАНЕЕ заказ (200, не 201),\nдубля не создаёт. Тестовый ключ (pk_test_*) даёт is_test=true — такие\nзаказы не назначаются курьерам и не попадают в отчёты (НЭ8)."
       },
       "PartnerOrderResponse": {
         "properties": {
@@ -4341,6 +4778,14 @@
               "created"
             ]
           },
+          "is_test": {
+            "type": "boolean",
+            "title": "Is Test",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -4355,7 +4800,113 @@
           "created_at"
         ],
         "title": "PartnerOrderResponse",
-        "description": "Ответ на создание заказа партнёром."
+        "description": "Ответ на создание/отмену заказа партнёром и строка батча."
+      },
+      "PartnerOrdersListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PartnerOrderResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total",
+            "default": 0,
+            "examples": [
+              10
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "PartnerOrdersListResponse",
+        "description": "Список заказов партнёра (свои — по partner_id, только свои)."
+      },
+      "PartnerRegisterRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 2,
+            "title": "Name",
+            "examples": [
+              "Магазин «Ромашка»"
+            ]
+          },
+          "webhook_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Url",
+            "examples": [
+              "https://shop.example.com/webhooks/delivery"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PartnerRegisterRequest",
+        "description": "Регистрация партнёра: заявка на модерацию + тестовый ключ.\n\nСоздаёт партнёра в status='pending' с тестовым ключом pk_test_*\n(задача 14). После approve админом доступен перевыпуск на рабочий\nключ pk_live_* (POST /v1/partners/key/reissue) — тестовый ключ при\nэтом умирает."
+      },
+      "PartnerStatusResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "examples": [
+              2050
+            ]
+          },
+          "external_id": {
+            "type": "string",
+            "title": "External Id",
+            "examples": [
+              "SHOP-2050"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus",
+            "examples": [
+              "in_transit"
+            ]
+          },
+          "is_test": {
+            "type": "boolean",
+            "title": "Is Test",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "external_id",
+          "status",
+          "created_at"
+        ],
+        "title": "PartnerStatusResponse",
+        "description": "Статус заказа партнёра по external_id."
       },
       "PendingCourierResponse": {
         "properties": {
@@ -4858,6 +5409,56 @@
         "title": "RegisterRequest",
         "description": "Регистрация нового пользователя."
       },
+      "ReissueKeyResponse": {
+        "properties": {
+          "partner_id": {
+            "type": "integer",
+            "title": "Partner Id",
+            "examples": [
+              5
+            ]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "Магазин «Ромашка»"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "examples": [
+              "pending",
+              "active"
+            ]
+          },
+          "api_key": {
+            "type": "string",
+            "title": "Api Key",
+            "examples": [
+              "pk_test_0123456789abcdef0123456789abcdef"
+            ]
+          },
+          "webhook_secret": {
+            "type": "string",
+            "title": "Webhook Secret",
+            "examples": [
+              "3f44c9b58c6f1e0d1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "partner_id",
+          "name",
+          "status",
+          "api_key",
+          "webhook_secret"
+        ],
+        "title": "ReissueKeyResponse",
+        "description": "Перевыпуск ключа (задача 15): новый ключ + тот же тип, старый умирает.\n\nФормат не расширяет PartnerKeyResponse — отдельный класс для ясности\nв OpenAPI (у админ-web/партнёра одинаковый контракт выдачи)."
+      },
       "RejectCourierRequest": {
         "properties": {
           "reason": {
@@ -5208,12 +5809,13 @@
           "warehouse"
         ],
         "title": "WarehouseUpdateRequest",
-        "description": "Обновление адреса склада по умолчанию (Address из common.event_models)."
+        "description": "Обновление адреса склада по умолчанию (Address из common.event_models).\n\nСклад — адрес забора «по умолчанию»: подставляется партнёрской ИС\nв pickup, если конкретный заказ не задает свой адрес забора.\nХранится в partners.default_warehouse для UI/справки."
       },
       "WebhookUpdateRequest": {
         "properties": {
           "webhook_url": {
             "type": "string",
+            "maxLength": 500,
             "title": "Webhook Url",
             "examples": [
               "https://shop.example.com/webhooks/delivery"
@@ -5225,7 +5827,7 @@
           "webhook_url"
         ],
         "title": "WebhookUpdateRequest",
-        "description": "Обновление URL вебхука партнёра."
+        "description": "Обновление URL вебхука: только https (как при регистрации)."
       }
     },
     "securitySchemes": {
