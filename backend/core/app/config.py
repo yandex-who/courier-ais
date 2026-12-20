@@ -75,6 +75,24 @@ RABBITMQ_URL: str | None = os.environ.get("RABBITMQ_URL") or None
 PROBLEM_CREATED_MINUTES: int = int(os.environ.get("PROBLEM_CREATED_MINUTES", "15"))
 
 
+# --- M4: партнёрская интеграция -----------------------------------------
+
+# Лимит запросов партнёра: ≈100 req/мин (задача 14). Счётчик в Redis
+# (fixed window); без Redis — in-memory fallback (один инстанс core,
+# локальная разработка), как у RevocationStore. Недоступность Redis ПО
+# ХОДУ работы тоже деградирует в memory (ревью PR: 500-х не должно быть).
+PARTNER_RATE_LIMIT: int = int(os.environ.get("PARTNER_RATE_LIMIT", "100"))
+# Окно лимита в секундах: 60 с — «в минуту».
+PARTNER_RATE_WINDOW_SECONDS: int = int(os.environ.get("PARTNER_RATE_WINDOW_SECONDS", "60"))
+# Redis для счётчиков партнёров. Не обязателен: не задан — используется
+# REVOCATION_REDIS_URL, а если и его нет — in-memory.
+PARTNER_REDIS_URL: str | None = os.environ.get("PARTNER_REDIS_URL") or None
+# Throttling открытой регистрации (ревью PR: ручка была вообще без
+# ограничений). Общий счётчик на процесс, 10 заявок/мин — от автопролива;
+# содержательный спам-контроль остаётся за модерацией (approve/reject).
+PARTNER_REGISTER_RATE_LIMIT: int = int(os.environ.get("PARTNER_REGISTER_RATE_LIMIT", "10"))
+
+
 # --- M6: ограничение периода отчётов -------------------------------------
 
 # Отчёт/CSV за период длиннее REPORTS_MAX_PERIOD_DAYS — 422: выгрузка
@@ -127,6 +145,12 @@ def validate_config() -> None:
         raise ConfigError("PROBLEM_CREATED_MINUTES must be >= 1")
     if REPORTS_MAX_PERIOD_DAYS < 1:
         raise ConfigError("REPORTS_MAX_PERIOD_DAYS must be >= 1")
+    if PARTNER_RATE_LIMIT < 1:
+        raise ConfigError("PARTNER_RATE_LIMIT must be >= 1")
+    if PARTNER_RATE_WINDOW_SECONDS < 1:
+        raise ConfigError("PARTNER_RATE_WINDOW_SECONDS must be >= 1")
+    if PARTNER_REGISTER_RATE_LIMIT < 1:
+        raise ConfigError("PARTNER_REGISTER_RATE_LIMIT must be >= 1")
     _validate_price_settings()
 
 

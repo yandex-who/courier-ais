@@ -701,6 +701,180 @@ zod-схема (`mobile/src/shared/validation.ts`) пускает пароли �
 
 ---
 
+# CHANGES — модуль partners: партнёрская API-интеграция (v0.9.1 → v0.10.0)
+
+M4 (задачи 14–15 плана): регистрация партнёра и тестовый ключ (показ один
+раз), создание заказа с идемпотентностью по `external_id`, статус, отмена,
+лимит запросов в Redis; пакетное создание до 50, адрес вебхука, перевыпуск
+ключа. Заглушки `partners/api.py` v0 удалены — модуль реален целиком.
+
+Контракты `common/event_models.py` НЕ менялись: партнёрские заказы
+публикуют существующие события (`order.created`, `order.status_changed`)
+со снимком `OrderSnapshot` (source="partner", partner_id заполнен) —
+новых событий не появилось, PR идёт без метки contract-change.
+
+## Миграция БД
+
+`0003_partner_api_keys`: `+ partners.webhook_secret` (String(64), nullable)
+и комментарий на `partners.api_key` — отныне там sha256-хэш ключа
+X-API-Key, сам ключ не хранится. Легаси-строк с открытым ключом в проде
+нет (модуль был заглушкой); тестовые сиды с прямым ключом аутентификацию
+после миграции не проходят — лечится `POST /v1/partners/key/reissue`.
+
+## Новые файлы
+
+| Файл | Назначение |
+|---|---|
+| `app/modules/partners/security.py` | генерация ключей (`pk_test_/pk_live_` + 32hex) и секретов вебхука; sha256-хэш ключа |
+| `app/modules/partners/rate_limit.py` | лимит ≈100 req/мин: fixed window в Redis, in-memory fallback (как RevocationStore) |
+| `alembic/versions/0003_partner_api_keys.py` | webhook_secret + семантика api_key=хэш |
+| `tests/partners/conftest.py` | хелперы: регистрация через API, статус партнёра в БД, FakeGeocoder |
+| `tests/partners/test_partners_keys.py` | регистрация (хэш в БД, показ один раз), 401/403, перевыпуск: старый ключ умирает, approve → pk_live |
+| `tests/partners/test_partners_orders.py` | идемпотентность (200 на повтор, одно событие), is_test (НЭ8), pending→403, геокодинг, батч 50/51/дубль/частичный успех, статусы, отмена, вебхук/склад |
+| `tests/partners/test_partners_rate_limit.py` | 429 на исчерпании, квота на невалидные запросы, лимит на партнёра, окно; юнит in-memory лимитера |
+
+## Изменённые файлы
+
+| Файл | Что изменило |
+|---|---|
+| `app/modules/partners/api.py` | заглушки v0 удалены: `get_current_partner` (401/403 по статусу), `…_rate_limited` (429), все эндпойнты реальные (register, reissue, orders, batch, статус по id/external_id, cancel, webhook, warehouse) |
+| `app/modules/partners/schemas.py` | + `PartnerRegisterRequest`, `PartnerKeyResponse`, `ReissueKeyResponse`, `PartnerAddressInput` (координаты опциональны → геокодер), `PartnerOrdersListResponse`, `PartnerStatusResponse`; `is_test` в ответах; webhook_url — только https |
+| `app/modules/partners/service.py` | реализация: идемпотентность (проверка external_id + IntegrityError-гонка), is_test по ключу/телу, pending→403 partner_pending, транзакция «строка+журнал+order.created», отмена (FOR UPDATE, до «Забран», order.status_changed), батч с построчным результатом, reissue атомарно |
+| `app/modules/partners/repository.py` | get_by_api_key (по хэшу), get_by_id_for_update, get_order_by_external_id/for_update, list_orders (свои, фильтр статусов, пагинация) |
+| `app/db/models.py` | `Partner.webhook_secret`; `api_key` — sha256-хэш (комментарий) |
+| `app/config.py` | + `PARTNER_RATE_LIMIT` (100), `PARTNER_RATE_WINDOW_SECONDS` (60), `PARTNER_REDIS_URL` (fallback → REVOCATION_REDIS_URL) + валидация в validate_config |
+| `app/main.py` | версия 0.10.0; описание партнёрского модуля в OpenAPI; «Заглушки» — убрано |
+| `README.md` | секция «Модуль partners (M4)»: эндпойнты, ошибки, ключи, лимит, НЭ8 |
+| `pyproject.toml` | версия 0.10.0 |
+
+## Решения, которые стоит проверить на ревью
+
+1. **Лимит считывается после аутентификации и до бизнес-логики** — иначе
+   чужим именем можно жечь чужую квоту; тест `test_limit_counts_invalid_…`.
+2. **Идемпотентный повтор — 200, не 201**: внешний номер уже существует →
+   возвращаем существующий заказ; дубль гонки ловит `uq_orders_partner_external`,
+   catch IntegrityError → перечитывание.
+3. **Дубли external_id внутри одного батча** не «молча первый» — строка
+   `failed` с `duplicate_in_batch`: партнёр должен видеть конфликт.
+4. **is_test не снимается телом**: pk_test-ключ создаёт тестовый заказ,
+   даже если партнёр прислал `is_test=false` (НЭ8 — ключ решает).
+5. **Секрет вебхука хранится открытым текстом** (не хэшем): его читает
+   подписывающий notify; хэш, как у api_key, не подходит.
+6. **Фиксированное окно лимита**: на стыке окон возможен пик до 2×LIMIT
+   за 60 с — осознанное упрощение для «≈100 req/мин».
+
+## Env-переменные (новых обязательных нет)
+
+```
+PARTNER_RATE_LIMIT=100            # лимит запросов партнёра в минуту
+PARTNER_RATE_WINDOW_SECONDS=60
+PARTNER_REDIS_URL=                # пусто → REVOCATION_REDIS_URL → in-memory
+```
+
+Зависимостей новых нет (redis уже в pyproject); docker-compose core ничего
+нового не требует (Redis уже поднят для отзыва токенов).
+
+## Итоги
+
+- Тесты: core **416 passed** (было 379; +37 партнёрских), регрессий нет.
+- `core.json` перегенерирован: +9 путей /v1/partners/* (49 путей всего),
+  `/internal` как и раньше скрыт.
+- Миграция 0003 идёт и на чистой, и на существующей базе
+  (`alembic upgrade head` в Dockerfile при старте).
+
+---
+
+# CHANGES — ревью PR partners: вебхуки, гонки, отмена, rate limiter (v0.10.0 → v0.10.1)
+
+Правка всех замечаний код-ревью ветки backend-partners-0.10.0.
+
+## 1. GET /internal/partners/{id}/webhook — вебхуки заработали
+
+Не было internal-ручки конфига вебхука: notify получал 404, трактовал как
+«партнёра нет» и молча пропускал вебхук — ни один вебхук партнёру не уходил.
+
+- `app/modules/partners/internal_api.py` (новый): `GET /internal/partners/{id}/webhook`
+  → `{"url": str|null, "secret": str}` — контракт notify
+  (`webhooks/partner_client.py`); 404 — только «партнёра нет»; `url=null` —
+  вебхук не настроен (пропуск доставки, не ретраи/DLQ). Скрыт из OpenAPI
+  (`include_in_schema=False`), без JWT, как остальные `/internal`.
+- `alembic/versions/0004_partner_webhook_backfill.py` (новый): легаси-строки
+  «webhook_url есть, webhook_secret NULL» получили бы от notify ошибку
+  конфигурации (ретраи/DLQ) — бэкфилл выдаёт секрет всем таким строкам
+  (64 hex на строку средствами ядра СУБД, без pgcrypto). Идемпотентен.
+
+## 2. Гонка идемпотентного создания — MissingGreenlet → 500
+
+`_insert_order` после `await self.session.rollback()` читал `partner.id`
+у истёкшего ORM-объекта → MissingGreenlet → 500 на идемпотентном повторе.
+`partner_id` теперь читается в локальную переменную ДО try; перечитывание
+существующего заказа идёт по ней. Тесты: прямой прогон IntegrityError-ветки
+(`test_service_integrity_branch_after_rollback_no_missing_greenlet`),
+повтор через API — 200, дубль в другой сессии отбивается индексом.
+
+## 3. Отмена назначенного партнёрского заказа
+
+`cancel_order`: событие `order.status_changed` собирается без
+`courier_user_id` (notify: recipients=0 — курьер не уведомлялся), смена
+курьера не пересчитывалась (busy «залипал» при лимите), правило отмены
+было продублировано руками. Теперь: `courier_user_id` в снимке (users.id
+назначенного курьера — как в `OrderService.cancel_order`), пересчёт
+free/busy той же транзакцией (`_recalc_courier_shift`), переход через
+статус-машину `transition(old, cancelled, Initiator.PARTNER)`.
+Тест: отмена assigned (courier_user_id в событии + busy→free).
+
+## 4. Rate limiter
+
+- Недоступный Redis ронял все партнёрские ручки в 500, хотя описан
+  in-memory fallback: `RedisRateLimiter.hit()` ловит ошибку клиента,
+  деградирует в memory-счётчик на 30 с (лимит продолжает действовать),
+  затем пробует Redis снова. Тесты: падающий Redis → bool (не исключение),
+  деградировавший лимитер ограничивает, восстановление после окна.
+- Лимит не висел на `PUT /webhook`, `PUT /warehouse`, `POST /key/reissue`:
+  все аутентифицированные ручки переведены на `get_current_partner_rate_limited`
+  («лимит до бизнес-логики» — на все ручки). Тест: 429 на настройки
+  после исчерпания квоты.
+- Открытая `POST /register` — без ограничения: простое throttling
+  `PARTNER_REGISTER_RATE_LIMIT` (10/мин на процесс, общий счётчик; спам
+  по-прежнему отсеивает модерация). Тест: 11-я заявка в минуту — 429.
+
+## 5. Контракт и документация
+
+- `security.py` ссылался на несуществующий `docs/internal-api.md` —
+  заменено на фактический источник (модуль notify + websocket.md);
+  ту же ссылку в `orders/internal_api.py` и миграции 0003 привёл к
+  фактическому источнику контракта.
+- `PUT /v1/partners/webhook` отвечал `PartnerKeyResponse` с фиктивными
+  строками «(unchanged — shown once at issue)» — теперь отдельная схема
+  `PartnerWebhookUpdateResponse` (partner_id, name, status, webhook_url),
+  без ключа/секрета вообще.
+
+## Изменённые файлы
+
+| Файл | Что изменило |
+|---|---|
+| `app/modules/partners/internal_api.py` | НОВЫЙ: internal-ручка конфига вебхука (контракт notify) |
+| `alembic/versions/0004_partner_webhook_backfill.py` | НОВЫЙ: бэкфилл webhook_secret для легаси-строк |
+| `app/modules/partners/service.py` | гонка: локальный `partner_id`; отмена: статус-машина + courier_user_id + `_recalc_courier_shift` |
+| `app/modules/partners/api.py` | лимит на все ручки (`get_current_partner_rate_limited`), throttle register, `PartnerWebhookUpdateResponse` на PUT webhook |
+| `app/modules/partners/rate_limit.py` | fallback memory при недоступном Redis (30 с, потом retry), `RegisterRateLimiter` |
+| `app/modules/partners/schemas.py` | + `PartnerWebhookUpdateResponse` |
+| `app/modules/partners/security.py` | докстринг без ссылки на docs/internal-api.md |
+| `app/modules/orders/internal_api.py` | докстринг: источник контрактов — common/events и потребители |
+| `app/config.py` | + `PARTNER_REGISTER_RATE_LIMIT` (10) + валидация |
+| `app/main.py` | include internal-роутера partners; версия 0.10.1 |
+| `pyproject.toml`, `uv.lock` | версия core 0.10.1 |
+| `docs/openapi/core.json` | перегенерирован: PartnerWebhookUpdateResponse; 44 пути, 71 схема |
+| `README.md` | internal-ручка вебхука, поведение отмены/лимитов, миграция 0004, 431 тест |
+| `tests/partners/test_partners_internal_webhook.py` | НОВЫЙ: контракт notify (url/secret, 404, url=null, скрыт из OpenAPI) |
+| `tests/partners/test_partners_race.py` | НОВЫЙ: IntegrityError-ветка без MissingGreenlet, повтор 200, дубль отбивается |
+| `tests/partners/test_partners_cancel_assigned.py` | НОВЫЙ: отмена assigned — courier_user_id в событии, busy→free |
+| `tests/partners/test_partners_rate_limit.py` | + Redis-fallback (падающий клиент), лимит на настройки, throttle register |
+| `tests/partners/conftest.py` | autouse-сброс register-throttle между тестами |
+
+- Тесты: core **431 passed** (было 416; +15 ревью-тестов), регрессий нет.
+- `core.json` перегенерирован (PUT webhook — PartnerWebhookUpdateResponse),
+  `/internal` по-прежнему скрыт.
 # CHANGES — дубликат email/телефона при регистрации → 409 (русский detail)
 
 Фикс по репорту: повторная регистрация с занятым email отдавала

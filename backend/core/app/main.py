@@ -36,6 +36,7 @@ from app.modules.couriers.internal_api import router as couriers_internal_router
 from app.modules.orders.api import router as orders_router
 from app.modules.orders.internal_api import router as orders_internal_router
 from app.modules.partners.api import router as partners_router
+from app.modules.partners.internal_api import router as partners_internal_router
 from app.modules.admin.api import router as admin_router
 from app.modules.reports.api import router as reports_router
 
@@ -107,11 +108,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Курьерская АИС: Ядро",
-    version="0.8.0",
+    version="0.10.1",
     description=(
         "Сервис Ядро: пользователи, курьеры и смены, заказы, партнёры, "
         "администрирование, отчётность.\n\n"
-        "Реальная логика (v0.8):\n"
+        "Реальная логика (v0.10):\n"
         "- identity: register/login/refresh/logout/me;\n"
         "- orders: создание (заказ + история + order.created одной транзакцией), "
         "карточка, списки (активные/история), PATCH до «Забран», отмена (клиент — "
@@ -134,10 +135,19 @@ app = FastAPI(
         "дашборд, поиск по номеру/телефону/адресу, история заказа;\n"
         "- reports (M6): агрегаты за период и CSV с UTF-8 BOM — только по "
         "не-тестовым заказам (НЭ8);\n"
+        "- partners (M4): регистрация (заявка pending + тестовый ключ, "
+        "показывается один раз; в БД — sha256-хэш), создание заказа "
+        "(идемпотентность по (partner_id, external_id): повтор — 200 с тем же "
+        "заказом), пакетное создание до 50 с построчным результатом, статус/"
+        "списки/отмена партнёром (до «Забран», Initiator.PARTNER), вебхук-url "
+        "(только https) и склад, перевыпуск ключа атомарно; аутентификация "
+        "по X-API-Key: заблокированный — 403, лимит ≈100 req/мин — 429; "
+        "тестовый ключ (pk_test_*) → is_test=true — заказ не назначается "
+        "курьерам и не попадает в отчёты (НЭ8);\n"
         "- courier_user_id (users.id) во всех событиях с курьером и "
         "previous_courier_user_id в order.released — для notify.\n\n"
-        "Заглушки (помечены «(заглушка)»): модуль partners (M4). "
-        "Геопозиция курьера — сервис tracking (POST /v1/tracking/points)."
+        "Заглушек нет. Геопозиция курьера — сервис tracking "
+        "(POST /v1/tracking/points)."
     ),
     lifespan=lifespan,
 )
@@ -159,6 +169,7 @@ app.include_router(couriers_internal_router)  # /internal/couriers/available —
 app.include_router(orders_router)
 app.include_router(orders_internal_router)   # /internal/* — скрыт из OpenAPI
 app.include_router(partners_router)
+app.include_router(partners_internal_router)  # /internal/partners/{id}/webhook — скрыт из OpenAPI (контракт notify)
 app.include_router(admin_router)
 app.include_router(reports_router)
 
