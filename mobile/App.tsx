@@ -13,6 +13,9 @@ import { isCourierPending } from "./src/shared/domain";
 import CourierOrderScreen from "./src/courier/CourierOrderScreen";
 import AdminNoticeScreen from "./src/shared/screens/AdminNoticeScreen";
 import OrderScreen from "./src/shared/screens/OrderScreen";
+import OrderFormScreen from "./src/client/OrderFormScreen";
+import NotificationsScreen from "./src/client/NotificationsScreen";
+import { colors, navTheme } from "./src/shared/theme";
 
 export type RootStackParamList = {
   Login: undefined;
@@ -21,6 +24,8 @@ export type RootStackParamList = {
   Orders: undefined;
   Order: { id: number };
   CourierOrder: { id: number };
+  OrderForm: { id?: number } | undefined; // без id — новый заказ, с id — изменение
+  Notifications: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -34,7 +39,7 @@ function Routes() {
   if (status === "loading") {
     return (
       <View style={{ flex: 1, justifyContent: "center" }}>
-        <ActivityIndicator />
+        <ActivityIndicator color={colors.text} />
       </View>
     );
   }
@@ -50,6 +55,8 @@ function Routes() {
               <Stack.Screen name="Orders" component={Orders} options={{ title: "Заказы" }} />
               <Stack.Screen name="Order" component={OrderScreen} options={{ title: "Заказ" }} />
               <Stack.Screen name="CourierOrder" component={CourierOrderScreen} options={{ title: "Заказ" }} />
+              <Stack.Screen name="OrderForm" component={OrderFormScreen} options={{ title: "Новый заказ" }} />
+              <Stack.Screen name="Notifications" component={NotificationsScreen} options={{ title: "Уведомления" }} />
             </>
           ) : (
             <>
@@ -67,7 +74,7 @@ function Routes() {
 export default function App() {
   return (
     <AuthProvider>
-      <NavigationContainer>
+      <NavigationContainer theme={navTheme}>
         <Routes />
       </NavigationContainer>
     </AuthProvider>

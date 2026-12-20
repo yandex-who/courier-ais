@@ -875,3 +875,42 @@ free/busy той же транзакцией (`_recalc_courier_shift`), пере
 - Тесты: core **431 passed** (было 416; +15 ревью-тестов), регрессий нет.
 - `core.json` перегенерирован (PUT webhook — PartnerWebhookUpdateResponse),
   `/internal` по-прежнему скрыт.
+# CHANGES — дубликат email/телефона при регистрации → 409 (русский detail)
+
+Фикс по репорту: повторная регистрация с занятым email отдавала
+`400 "User already exists"` (английский текст), а с занятым телефоном —
+необработанный `IntegrityError uq_users_phone` → 500, потому что сервис
+проверял только email. Оба случая теперь — `409 Conflict` с понятным
+русским `detail`; гонка двух одновременных регистраций тоже даёт 409.
+
+## Что изменилось
+
+| Файл | Что изменилось |
+|---|---|
+| `app/modules/identity/service.py` | `IdentityConflictError` (→ 409); `register` проверяет и email, и телефон; ловит `IntegrityError` на гонке, делает `rollback()` и мапит `uq_users_email`/`uq_users_phone` в `EMAIL_ALREADY_EXISTS` / `PHONE_ALREADY_EXISTS` |
+| `app/modules/identity/repository.py` | + `get_user_by_phone` (предпроверка до INSERT) |
+| `app/modules/identity/api.py` | `POST /v1/auth/register`: `IdentityConflictError` → 409; в OpenAPI добавлен ответ 409; description обновлён (пароль ≥ 8, дубликаты → 409) |
+| `tests/identity/test_identity_api.py` | тест дубля переписан на 409 + русский detail; добавлены дубль email с новым телефоном, дубль телефона с новым email и 2 теста гонки через `IntegrityError` |
+| `docs/openapi/core.json` | перегенерирован (`export_openapi.py`) |
+| `mobile/src/shared/api/schema.ts` | перегенерирован (`npm run gen:api`) |
+| `mobile/src/shared/api/client.ts` | комментарий: 409-дубликаты регистрации приходят с русским `detail`, показываем как есть |
+
+## Решения, которые стоит проверить на ревью
+
+1. **409 для обоих дублей** — корректно по REST для конфликта с существующим
+   ресурсом; старый 400 был временным контрактом. Мобильный `messageFrom`
+   уже отдаёт строковый `detail` как есть, а для 409-кодов заказов
+   (`code`) по-прежнему работает `CONFLICT_TEXT`.
+2. **Гонка закрыта на уровне БД**: предпроверки не гарантируют отсутствие
+   дубля между SELECT и INSERT, поэтому `IntegrityError` ловится и
+   превращается в тот же 409. После `rollback()` сессия не остаётся в
+   сломанном состоянии.
+3. **Неизвестный `IntegrityError` пробрасывается дальше** (500), чтобы не
+   маскировать другие ограничения под «email/телефон занят».
+
+## Итоги
+
+- Тесты: core **382 passed** (было 379; +3 теста дублей/гонки, один
+  переписан с 400 на 409), регрессий нет.
+- `core.json` и `mobile/src/shared/api/schema.ts` перегенерированы;
+  мобильный `npm run typecheck` зелёный.

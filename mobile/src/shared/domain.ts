@@ -1,6 +1,7 @@
 import type { Schemas } from "./api";
 
-export type Role = Schemas["Role"];
+// В core.json role/status у пользователя — string (без enum-компонента Role), поэтому держим union для UI-логики.
+export type Role = "client" | "courier" | "admin";
 export type OrderStatus = Schemas["OrderStatus"];
 
 export const STATUS_LABEL: Record<OrderStatus, string> = {
@@ -31,7 +32,7 @@ export const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
  * Курьер, заявку которого ещё не подтвердили. status в контракте — свободная строка без enum,
  * поэтому «не подтверждён» = любое значение, кроме "active".
  */
-export const isCourierPending = (user: { role: Role; status: string } | null | undefined) =>
+export const isCourierPending = (user: { role: string; status: string } | null | undefined) =>
   !!user && user.role === "courier" && user.status !== "active";
 
 export const FINAL_STATUSES: OrderStatus[] = ["delivered", "cancelled"];
@@ -55,3 +56,22 @@ export const toRow = (o: {
   recipient: o.recipient_name,
   pickup: o.pickup_text,
 });
+
+export const SIZE_LABEL = { S: "S — малая", M: "M — средняя", L: "L — большая" } as const;
+
+/** Заказ можно изменить и отменить, пока курьер его не забрал */
+export const CHANGEABLE_STATUSES: OrderStatus[] = ["created", "assigned"];
+
+export const fmtRub = (v: number) => `${v.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ₽`;
+
+// Значения NotificationType из backend/common/enums.py (в notify.json type — просто строка)
+const NOTIFICATION_TITLE: Record<string, string> = {
+  order_created: "Заказ создан",
+  courier_assigned: "Курьер назначен",
+  courier_on_the_way: "Курьер в пути",
+  delivered: "Заказ доставлен",
+  cancelled: "Заказ отменён",
+  order_removed: "Заказ удалён",
+  eta_changed: "Время доставки изменилось",
+};
+export const notificationTitle = (type: string) => NOTIFICATION_TITLE[type] ?? "Уведомление";

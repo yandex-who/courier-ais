@@ -3,6 +3,7 @@ import { Button, StyleSheet, Text, View } from "react-native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../../App";
 import { useAuth } from "../auth";
+import { colors } from "../theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
 
@@ -12,7 +13,7 @@ export default function AdminNoticeScreen(_: Props) {
   return (
     <View style={s.center}>
       <Text>Панель администратора — в веб-версии.</Text>
-      <Button title="Выйти" onPress={() => void signOut()} />
+      <Button color={colors.text} title="Выйти" onPress={() => void signOut()} />
     </View>
   );
 }

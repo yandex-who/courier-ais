@@ -96,11 +96,46 @@ class TestRegister:
         assert me.json()["status"] == "active"
         assert me.json()["role"] == "client"
 
-    def test_register_duplicate_400(self, client):
+    def test_register_duplicate_email_409(self, client):
         client.post("/v1/auth/register", json=REGISTER)
-        r = client.post("/v1/auth/register", json=REGISTER)
-        assert r.status_code == 400
-        assert r.json()["detail"] == "User already exists"
+        r = client.post("/v1/auth/register", json={**REGISTER, "phone": "+79119990001"})
+        assert r.status_code == 409
+        assert r.json()["detail"] == "Пользователь с таким email уже существует"
+
+    def test_register_duplicate_phone_409(self, client):
+        client.post("/v1/auth/register", json=REGISTER)
+        r = client.post("/v1/auth/register", json={**REGISTER, "email": "other@example.com"})
+        assert r.status_code == 409
+        assert r.json()["detail"] == "Пользователь с таким телефоном уже существует"
+
+    @pytest.mark.parametrize(
+        ("second_email", "second_phone", "expected_detail"),
+        [
+            ("ivan@example.com", "+79119990002",
+             "Пользователь с таким email уже существует"),
+            ("other@example.com", "+79111234567",
+             "Пользователь с таким телефоном уже существует"),
+        ],
+    )
+    def test_register_duplicate_race_integrity_error_409(
+        self, client, monkeypatch, second_email, second_phone, expected_detail
+    ):
+        """Гонка: предпроверки не увидели дубль, INSERT упал на unique constraint."""
+        assert client.post("/v1/auth/register", json=REGISTER).status_code == 201
+
+        from app.modules.identity.repository import UserRepository
+
+        async def _not_found(self, value):
+            return None
+
+        monkeypatch.setattr(UserRepository, "get_user_by_email", _not_found)
+        monkeypatch.setattr(UserRepository, "get_user_by_phone", _not_found)
+
+        r = client.post("/v1/auth/register", json={
+            **REGISTER, "email": second_email, "phone": second_phone,
+        })
+        assert r.status_code == 409
+        assert r.json()["detail"] == expected_detail
 
     def test_register_weak_password_422(self, client):
         r = client.post("/v1/auth/register", json={**REGISTER, "password": "short1"})

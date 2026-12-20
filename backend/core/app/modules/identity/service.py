@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from datetime import timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import (
@@ -48,6 +49,32 @@ from common.security import (
 
 class IdentityError(ValueError):
     """Ошибка аутентификации; api-слой мапит её в 400/401."""
+
+
+class IdentityConflictError(IdentityError):
+    """Конфликт уникальности при регистрации (email/телефон заняты) → 409."""
+
+
+# Понятные пользователю сообщения (мобильное приложение показывает detail как есть).
+EMAIL_ALREADY_EXISTS = "Пользователь с таким email уже существует"
+PHONE_ALREADY_EXISTS = "Пользователь с таким телефоном уже существует"
+
+
+def _duplicate_detail(exc: IntegrityError) -> str | None:
+    """Определить по нарушенному constraint, какое поле уже занято.
+
+    Postgres/asyncpg кладёт имя ограничения в orig.constraint_name
+    (uq_users_email/uq_users_phone), SQLite — в текст ошибки
+    («UNIQUE constraint failed: users.phone»). Проверяем оба варианта.
+    """
+    orig = getattr(exc, "orig", exc)
+    constraint = getattr(orig, "constraint_name", "") or ""
+    text = f"{constraint} {orig}".lower()
+    if "phone" in text:
+        return PHONE_ALREADY_EXISTS
+    if "email" in text:
+        return EMAIL_ALREADY_EXISTS
+    return None
 
 
 class IdentityService:
@@ -104,9 +131,21 @@ class IdentityService:
         """
         existing = await self.user_repo.get_user_by_email(req.email)
         if existing:
-            raise IdentityError("User already exists")
+            raise IdentityConflictError(EMAIL_ALREADY_EXISTS)
+        existing = await self.user_repo.get_user_by_phone(req.phone)
+        if existing:
+            raise IdentityConflictError(PHONE_ALREADY_EXISTS)
 
-        user = await self.user_repo.create_user(req)
+        try:
+            user = await self.user_repo.create_user(req)
+        except IntegrityError as exc:
+            # Гонка двух одновременных регистраций: предпроверки прошли,
+            # но INSERT упал на uq_users_email/uq_users_phone.
+            await self.session.rollback()
+            detail = _duplicate_detail(exc)
+            if detail is not None:
+                raise IdentityConflictError(detail) from exc
+            raise
         return await self._issue_tokens(user)
 
     async def login(self, req: LoginRequest) -> TokenResponse:
