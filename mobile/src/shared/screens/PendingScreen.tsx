@@ -13,7 +13,7 @@ export default function PendingScreen() {
         Администратор проверяет вашу заявку. Заказы станут доступны после подтверждения: войдите в приложение
         снова позже.
       </Text>
-      <Button title="Выйти" onPress={() => void signOut()} />
+      <Button color={colors.text} title="Выйти" onPress={() => void signOut()} />
     </View>
   );
 }

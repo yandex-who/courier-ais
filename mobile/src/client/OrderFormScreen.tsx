@@ -209,7 +209,7 @@ export default function OrderFormScreen({ navigation, route }: Props) {
     return (
       <View style={s.center}>
         <Text>{initError}</Text>
-        <Button title="Повторить" onPress={() => void loadOriginal()} />
+        <Button color={colors.text} title="Повторить" onPress={() => void loadOriginal()} />
       </View>
     );
   }

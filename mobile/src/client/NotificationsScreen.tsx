@@ -83,7 +83,7 @@ export default function NotificationsScreen({ navigation }: Props) {
     return (
       <View style={s.center}>
         <Text>{error}</Text>
-        <Button title="Повторить" onPress={() => void loadFirst()} />
+        <Button color={colors.text} title="Повторить" onPress={() => void loadFirst()} />
       </View>
     );
   }
@@ -99,7 +99,7 @@ export default function NotificationsScreen({ navigation }: Props) {
       ListFooterComponent={
         hasMore ? (
           <View style={s.more}>
-            {loadingMore ? <ActivityIndicator /> : <Button title="Показать ещё" onPress={() => void loadMore()} />}
+            {loadingMore ? <ActivityIndicator /> : <Button color={colors.text} title="Показать ещё" onPress={() => void loadMore()} />}
           </View>
         ) : undefined
       }
