@@ -109,6 +109,7 @@ export function DashboardPage() {
     1,
     dashboard?.couriers_free ?? 0,
     dashboard?.couriers_busy ?? 0,
+    dashboard?.couriers_ending ?? 0,
     dashboard?.couriers_off ?? 0,
   );
 
@@ -340,6 +341,11 @@ export function DashboardPage() {
                 <Statistic title="Курьеров занято" value={dashboard.couriers_busy} />
               </Card>
             </Col>
+            <Col xs={12} md={8} lg={6}>
+              <Card className="stat-card">
+                <Statistic title="Заканчивают смену" value={dashboard.couriers_ending} />
+              </Card>
+            </Col>
           </Row>
 
           <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
@@ -378,6 +384,12 @@ export function DashboardPage() {
                   value={dashboard.couriers_busy}
                   max={couriersMax}
                   color="#555555"
+                />
+                <SimpleBar
+                  label="Заканчивают смену"
+                  value={dashboard.couriers_ending}
+                  max={couriersMax}
+                  color="#999999"
                 />
                 <SimpleBar
                   label="Не на смене"

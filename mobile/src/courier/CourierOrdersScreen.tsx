@@ -1,11 +1,11 @@
 import React, { useCallback, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../App";
 import { api } from "../shared/api";
 import BigButton from "../shared/components/BigButton";
 import OrdersListView from "../shared/components/OrdersListView";
-import { ApiError } from "../shared/api/client";
 import { FINAL_STATUSES, Row, SHIFT_LABEL, ShiftStatus, toRow } from "../shared/domain";
 import { useHeader } from "../shared/useHeader";
 import { colors } from "../shared/theme";
@@ -14,48 +14,82 @@ type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
 
 const load = async (): Promise<Row[]> => (await api.courierOrders()).items.map(toRow);
 
-// M15 «Мобильное приложение: режим курьера» — смена и назначенные заказы
+// M15 «Мобильное приложение: режим курьера» — смена и назначенные заказы.
+// Репорт Макара: shift/end больше не блокируется активными заказами (409 ушёл) —
+// free/busy при завершении уходят в ending («доездом») или off, а смена
+// закрывается сама, когда довезён последний заказ.
 export default function CourierOrdersScreen({ navigation }: Props) {
   useHeader(navigation, "Назначенные заказы");
 
-  // В контракте нет запроса «текущий статус смены», поэтому до первого переключения считаем «Не на смене»
-  const [shift, setShift] = useState<ShiftStatus>("off");
+  // Статус смены хранится на сервере: подтягиваем его при открытии и при
+  // возврате на экран (после перезапуска и после последнего заказа).
+  const [shift, setShift] = useState<ShiftStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
+
+  const refreshShift = useCallback(async () => {
+    try {
+      const r = await api.getShift();
+      setShift(r.shift_status);
+      setActive(r.active_orders);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось получить статус смены");
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshShift();
+    }, [refreshShift]),
+  );
 
   const onLoaded = useCallback((rows: Row[]) => {
     setActive(rows.filter((r) => !FINAL_STATUSES.includes(r.status)).length);
   }, []);
 
   const toggle = async () => {
-    if (busy) return;
+    if (busy || shift === null) return;
     setBusy(true);
     setError(null);
     try {
-      if (shift === "off") {
+      if (shift === "off" || shift === "ending") {
+        // off — выходим на смену; ending — передумал заканчивать (start из ending → free/busy)
         const r = await api.startShift();
         setShift(r.shift_status ?? "free");
+        setActive(r.active_orders);
       } else {
+        // free/busy: завершаем — сразу off (заказов нет) или ending «доездом»
         const r = await api.endShift();
-        setShift(r.shift_status ?? "off");
-        setActive(null);
+        const next = r.shift_status ?? "off";
+        setShift(next);
+        setActive(next === "off" ? null : r.active_orders);
       }
     } catch (e) {
-      // 409 при завершении — сервер тоже не даёт закончить смену с активными заказами
-      if (e instanceof ApiError && e.status === 409 && shift !== "off") {
-        setError("Нельзя завершить смену: есть активные заказы");
-      } else {
-        setError(e instanceof Error ? e.message : "Не удалось сменить статус смены");
-      }
+      setError(e instanceof Error ? e.message : "Не удалось сменить статус смены");
     } finally {
       setBusy(false);
     }
   };
 
+  if (shift === null) {
+    return (
+      <View style={s.hint}>
+        {error ? (
+          <>
+            <Text style={s.error}>{error}</Text>
+            <BigButton title="Повторить" kind="secondary" onPress={() => void refreshShift()} />
+          </>
+        ) : (
+          <ActivityIndicator color={colors.text} />
+        )}
+      </View>
+    );
+  }
+
   const onShift = shift !== "off";
-  // Пока список не загружен (active === null), кнопку не блокируем: решит сервер (409)
-  const hasActive = onShift && active !== null && active > 0;
+  const isEnding = shift === "ending";
 
   return (
     <View style={s.root}>
@@ -63,12 +97,13 @@ export default function CourierOrdersScreen({ navigation }: Props) {
         <Text style={s.status}>{SHIFT_LABEL[shift]}</Text>
         {onShift && active !== null ? <Text style={s.count}>Активных заказов: {active}</Text> : null}
         {error ? <Text style={s.error}>{error}</Text> : null}
-        {hasActive ? <Text style={s.hintSmall}>Завершить смену можно, когда не останется активных заказов</Text> : null}
+        {isEnding && active ? (
+          <Text style={s.hintSmall}>Новых заказов не будет. Смена закроется сама, когда довезёте активные заказы</Text>
+        ) : null}
         <BigButton
-          title={onShift ? "Завершить смену" : "Начать смену"}
+          title={shift === "off" ? "Начать смену" : isEnding ? "Вернуться на смену" : "Завершить смену"}
           kind={onShift ? "secondary" : "primary"}
           loading={busy}
-          disabled={hasActive}
           onPress={() => void toggle()}
         />
       </View>

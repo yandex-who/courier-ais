@@ -172,6 +172,7 @@ export interface DashboardResponse {
   orders_delivered: number;
   couriers_free: number;
   couriers_busy: number;
+  couriers_ending: number;
   couriers_off: number;
   pending_moderation: number;
   problematic_orders: number;

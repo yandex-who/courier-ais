@@ -4,7 +4,8 @@
 
 Проверяем контракт:
 - courier_id — core.couriers.id;
-- только курьеры на смене (shift_status != off);
+- только курьеры-кандидаты (shift_status в free/busy — ending и off новых
+  заказов не получают, репорт Макара);
 - только со свободным лимитом (active_orders < max_active_orders);
 - active_orders — заказы assigned / picked_up / in_transit (доставленные
   и отменённые не считаются);
@@ -24,7 +25,7 @@ from tests.orders.conftest import register, seed_courier_profile, seed_order, us
 
 @pytest.fixture()
 def seeded(client: TestClient):
-    """Клиент + четыре курьера с разными сменами и загрузкой."""
+    """Клиент + пять курьеров с разными сменами и загрузкой."""
     maria = register(client, "Мария", "maria@example.com", "+79117770001", "client")
     maria_uid = user_id_of(maria["access_token"])
 
@@ -32,11 +33,13 @@ def seeded(client: TestClient):
     petr = register(client, "Пётр", "petr@example.com", "+79119876543", "courier")
     sidor = register(client, "Сидор", "sidor@example.com", "+79117777004", "courier")
     oleg = register(client, "Олег", "oleg@example.com", "+79117770003", "courier")
+    liza = register(client, "Лиза", "liza@example.com", "+79117777006", "courier")
 
     ivan_uid = user_id_of(ivan["access_token"])
     petr_uid = user_id_of(petr["access_token"])
     sidor_uid = user_id_of(sidor["access_token"])
     oleg_uid = user_id_of(oleg["access_token"])
+    liza_uid = user_id_of(liza["access_token"])
 
     # free, лимит 2, один активный заказ → доступен (active_orders=1)
     ivan_profile = seed_courier_profile(ivan_uid, shift="free", max_active=2)
@@ -46,19 +49,23 @@ def seeded(client: TestClient):
     sidor_profile = seed_courier_profile(sidor_uid, shift="busy", max_active=3)
     # off — вне смены, не рассматривается вовсе
     seed_courier_profile(oleg_uid, shift="off", max_active=3)
+    # ending — «заканчивает смену»: довозит активные, новых НЕ получает
+    liza_profile = seed_courier_profile(liza_uid, shift="ending", max_active=3)
 
     # активный заказ Ивана (в счёт), Пётра (в счёт), доставленный и
-    # отменённый Ивану (НЕ в счёт лимита).
+    # отменённый Ивану (НЕ в счёт лимита); активный заказ Лизы (ending)
+    # не делает её кандидатом, несмотря на свободный слот.
     seed_order(client_id=maria_uid, courier_id=ivan_profile, status="assigned")
     seed_order(client_id=maria_uid, courier_id=ivan_profile, status="delivered")
     seed_order(client_id=maria_uid, courier_id=ivan_profile, status="cancelled")
     seed_order(client_id=maria_uid, courier_id=petr_profile, status="in_transit")
+    seed_order(client_id=maria_uid, courier_id=liza_profile, status="in_transit")
 
     return {
         "maria_uid": maria_uid,
-        "ivan": ivan, "petr": petr, "sidor": sidor, "oleg": oleg,
+        "ivan": ivan, "petr": petr, "sidor": sidor, "oleg": oleg, "liza": liza,
         "ivan_profile": ivan_profile, "petr_profile": petr_profile,
-        "sidor_profile": sidor_profile,
+        "sidor_profile": sidor_profile, "liza_profile": liza_profile,
     }
 
 
@@ -91,8 +98,10 @@ class TestCouriersAvailable:
         items = r.json()
         ids = [i["courier_id"] for i in items]
         # Иван (free, 1/2) и Сидор (busy, 0/3) — доступны и отсортированы
-        # по возрастанию id; Пётр — на пределе, Олег — off.
+        # по возрастанию id; Пётр — на пределе; Олег — off; Лиза — ending
+        # (довозит активные, новых не получает — репорт Макара).
         assert ids == [seeded["ivan_profile"], seeded["sidor_profile"]]
+        assert seeded["liza_profile"] not in ids
 
         by_id = {i["courier_id"]: i for i in items}
         assert by_id[seeded["ivan_profile"]] == {
@@ -144,28 +153,29 @@ class TestCouriersAvailable:
         assert all(not p.startswith("/internal") for p in schema["paths"])
 
     def test_shift_end_removes_courier_from_available(self, client, seeded, positions):
-        """Живой цикл: курьер закрыл смену — автоназначение его не видит.
-
-        Новое правило (репорт Паши): с активным заказом смену закрыть
-        нельзя — 409 active_orders_exist (Иван). Сидор без заказов
-        закрывает смену свободно и выпадает из кандидатов."""
+        """Живой цикл (репорт Макара): у Ивана активный заказ — shift/end
+        ставит ending (200), и он сразу выпадает из кандидатов, хотя
+        заказ остаётся за ним. Сидор без заказов закрывает смену в off
+        сразу — тоже выпадает."""
         from tests.orders.conftest import bearer
 
-        # У Ивана активный заказ: со смены не отпускает 409 — смена
-        # остаётся открытой, курьер всё ещё кандидат.
-        r409 = client.post("/v1/couriers/shift/end",
-                           headers=bearer(seeded["ivan"]["access_token"]))
-        assert r409.status_code == 409
-        assert r409.json()["code"] == "active_orders_exist"
+        # У Ивана активный заказ: end → ending (200), не 409; курьер
+        # перестаёт быть кандидатом, пока не довезёт.
+        r = client.post("/v1/couriers/shift/end",
+                        headers=bearer(seeded["ivan"]["access_token"]))
+        assert r.status_code == 200, r.text
+        assert r.json()["shift_status"] == "ending"
 
-        # Сидор без активных заказов закрывает смену без конфликтов.
+        # Сидор без активных заказов закрывает смену сразу (off).
         r = client.post("/v1/couriers/shift/end",
                         headers=bearer(seeded["sidor"]["access_token"]))
         assert r.status_code == 200
+        assert r.json()["shift_status"] == "off"
 
         ids = [i["courier_id"] for i in client.get("/internal/couriers/available").json()]
         assert seeded["sidor_profile"] not in ids  # закрыл смену
-        assert seeded["ivan_profile"] in ids       # 409 смену не закрыл
+        assert seeded["ivan_profile"] not in ids   # ending — не кандидат
+        assert seeded["liza_profile"] not in ids   # и сеяный ending тоже
 
 
 class TestAvailableDegraded:

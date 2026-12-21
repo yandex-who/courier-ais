@@ -174,6 +174,28 @@ class TestAssignValidations:
         assert body["reason"] == "Courier is off shift"
         self._no_side_effects(oid)
 
+    def test_ending_shift_courier_409(self, client, seeded):
+        """Репорт Макара: ending («заканчивает смену») новых заказов не
+        получает — валидация assign под блокировкой даёт тот же 409
+        courier_off_shift, что и для off (гонка «курьер ушёл в ending
+        между /available и /assign» не назначает лишний заказ)."""
+        liza = register(client, "Лиза", "liza@example.com", "+79117777006", "courier")
+        liza_profile = seed_courier_profile(user_id_of(liza["access_token"]),
+                                            shift="ending", max_active=3)
+        # У «заканчивающей» есть активный заказ, но и слот свободен (1/3) —
+        # единственное, что должно блокировать назначение, это ending.
+        seed_order(client_id=seeded["maria_uid"],
+                   courier_id=liza_profile, status="in_transit")
+
+        oid = seed_order(client_id=seeded["maria_uid"], status="created")
+        r = _assign(client, oid, liza_profile)
+        assert r.status_code == 409
+        body = r.json()
+        assert body["code"] == "courier_off_shift"
+        assert body["current_status"] == "created"
+        assert body["reason"] == "Courier is off shift"
+        self._no_side_effects(oid)
+
     def test_courier_limit_reached_409(self, client, seeded):
         """Гонка «курьер набрал лимит между /available и /assign»: 409."""
         gosha = register(client, "Гоша", "gosha@example.com", "+79117777005", "courier")

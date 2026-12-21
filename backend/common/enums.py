@@ -17,9 +17,10 @@ class OrderStatus(StrEnum):
 
 
 class ShiftStatus(StrEnum):
-    FREE = "free"  # Свободен
-    BUSY = "busy"  # Занят
-    OFF = "off"    # Не на смене
+    FREE = "free"      # Свободен
+    BUSY = "busy"      # Занят
+    ENDING = "ending"  # Заканчивает смену (активные заказы доезжает, новых не получает)
+    OFF = "off"        # Не на смене
 
 
 class VehicleType(StrEnum):

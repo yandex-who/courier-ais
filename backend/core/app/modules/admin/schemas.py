@@ -314,6 +314,7 @@ class DashboardResponse(BaseModel):
     orders_delivered: int = Field(0, examples=[120])
     couriers_free: int = Field(0, examples=[8])
     couriers_busy: int = Field(0, examples=[4])
+    couriers_ending: int = Field(0, examples=[1])
     couriers_off: int = Field(0, examples=[20])
     pending_moderation: int = Field(0, examples=[2])
     problematic_orders: int = Field(0, examples=[1])

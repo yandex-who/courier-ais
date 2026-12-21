@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
 
-from common.enums import OrderStatus
+from common.enums import OrderStatus, ShiftStatus
 from common.event_models import OrderSnapshot
 
 from .gateways import AssignResult, CoreGateway, GatewayUnavailable, TrackingGateway
@@ -66,7 +66,16 @@ class AssignmentWorkflow:
         return set(entry)
 
     async def _collect_candidates(self) -> list[Any]:
-        couriers = [c for c in await self.core.available_couriers() if c.shift_status != "off"]
+        # Кандидаты — только free/busy (репорт Макара): ending («заканчивает
+        # смену», довозит последние заказы) и off (не на смене) новых
+        # заказов не получают. Прежний фильтр «не off» после появления
+        # ending назначал бы и «заканчивающего» — именно этого баг-репорт
+        # и требовал избежать. Ядро тоже фильтрует (/available и валидация
+        # assign), здесь — своя линия защиты на случай рассинхрона.
+        couriers = [
+            c for c in await self.core.available_couriers()
+            if c.shift_status in (ShiftStatus.FREE, ShiftStatus.BUSY)
+        ]
         positions = await self.tracking.positions([c.courier_id for c in couriers])
         return [
             self._factory(

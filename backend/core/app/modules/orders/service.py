@@ -473,7 +473,8 @@ class OrderService:
            переназначение) может назначать и их;
         3. курьер существует — иначе 404 (CourierNotFoundError), а не 500
            от FK-violation: dispatch по 404 не уходит в ретраи;
-        4. курьер на смене (shift_status != off) и не превышен лимит
+        4. курьер на смене (shift_status в free/busy — ending и off новых
+           заказов не получают) и не превышен лимит
            активных заказов (assigned/picked_up/in_transit <
            max_active_orders) — иначе 409 с телом контракта.
 
@@ -626,6 +627,14 @@ class OrderService:
                 current_status=order.status,
                 reason="Order is already assigned to this courier",
             )
+
+        # Профили старого и нового курьера блокируем в каноническом порядке id:
+        # _recalc_courier_shift тоже берёт лок профиля, а два параллельных
+        # переназначения с разными заказами не должны взаимно блокироваться
+        # (A→B и B→A). Строка заказа уже заблокирована выше.
+        if order.status == OrderStatus.ASSIGNED and order.courier_id is not None:
+            for cid in sorted({order.courier_id, new_courier_id}):
+                await self.couriers.get_profile_by_id_for_update(cid)
 
         # Валидация нового курьера ДО снятия старого: отказ (404/409) не
         # должен оставлять заказ снятым «в никуда».
@@ -840,6 +849,12 @@ class OrderService:
         FK-violation), 409 courier_off_shift / courier_limit_reached по
         контракту. Возвращает (профиль, активных заказов) — счётчик уже
         посчитан валидацией и годится для пересчёта смены (+1 за этот заказ).
+
+        Кандидат — только free/busy (репорт Макара): ending («заканчивает
+        смену») и off не получают новых заказов. Прежняя проверка «не off»
+        пропускала бы ending при смене на «доезд»: теперь оба статуса
+        дают 409 courier_off_shift — protection от гонки «курьер ушёл в
+        ending между /available и /assign».
         """
         courier = await self.couriers.get_profile_by_id_for_update(courier_id)
         if courier is None:
@@ -847,7 +862,7 @@ class OrderService:
             # по 5xx уходит в GatewayUnavailable и бесконечные ретраи.
             raise CourierNotFoundError
 
-        if courier.shift_status == ShiftStatus.OFF:
+        if courier.shift_status not in (ShiftStatus.FREE, ShiftStatus.BUSY):
             raise StatusConflictError(
                 code="courier_off_shift",
                 current_status=current_status,
@@ -974,14 +989,17 @@ class OrderService:
     async def _recalc_courier_shift(
         self, courier_id: int | None, active_orders: int | None = None, *, reason: str
     ) -> None:
-        """Пересчитать free/busy курьера по лимиту активных заказов (задача 9).
+        """Пересчитать смену курьера по лимиту активных заказов (задача 9).
 
         Вызывается в ТОЙ ЖЕ транзакции, что и мутация заказа (до commit):
         free↔busy и courier.shift_changed пишутся атомарно с изменением
         заказа — событие не может «перегнать» назначение или отстать от него.
         Правило — чистая функция shift_rules.resolve_shift_status: off не
         трогается (вышедший со смены не «занятее» от назначения), free/busy
-        считаются от счётчика активных заказов против max_active_orders.
+        считаются от счётчика активных заказов против max_active_orders,
+        а ending при обнулении счётчика (последний активный заказ доставлен/
+        отменён/снят) сам переходит в off — смена «заканчивающего»
+        закрывается без повторного нажатия кнопки (репорт Макара).
 
         active_orders: если мутация его уже посчитала (assign валидировал
         лимит) — передаётся готовым; иначе (release/статусы/отмена) —
@@ -991,11 +1009,17 @@ class OrderService:
 
         Событие публикуется ТОЛЬКО при реальном изменении статуса: обычный
         путь (лимит далеко не полон) не спамит shift_changed на каждый
-        assign — см. идемпотентность _set_shift в CourierService.
+        assign — см. идемпотентность _apply_shift в CourierService.
+
+        Профиль читается под FOR UPDATE (как в assign и shift/start|end):
+        иначе два параллельных завершения последних активных заказов оба
+        видят «ещё один активный» и оставляют курьера в ending с нулём
+        заказов, а параллельный shift/start может быть перезаписан
+        устаревшим пересчётом. Лок профиля сериализует пересчёт смены.
         """
         if courier_id is None:
             return
-        profile = await self.couriers.get_profile_by_id(courier_id)
+        profile = await self.couriers.get_profile_by_id_for_update(courier_id)
         if profile is None:
             return
         if active_orders is None:

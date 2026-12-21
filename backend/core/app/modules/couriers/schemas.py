@@ -18,10 +18,10 @@ class AvailableCourierResponse(BaseModel):
     """GET /internal/couriers/available — один кандидат автоназначения.
 
     Контракт dispatch (assignment/gateways.CoreCourier): courier_id —
-    core.couriers.id (не users.id!); shift_status — free/busy (off не
-    возвращается вовсе); active_orders — заказы в assigned/picked_up/
-    in_transit; строка попадает в ответ только при active_orders <
-    max_active_orders.
+    core.couriers.id (не users.id!); shift_status — free/busy (ending и
+    off не возвращаются вовсе: оба не получают новых заказов);
+    active_orders — заказы в assigned/picked_up/in_transit; строка
+    попадает в ответ только при active_orders < max_active_orders.
 
     degraded (задача 10): True — у курьера нет СВЕЖИХ координат в tracking
     (нет точки / TTL истёк / tracking недоступен). Курьер остаётся в списке
@@ -52,9 +52,22 @@ class StartShiftResponse(BaseModel):
 
 
 class EndShiftResponse(BaseModel):
-    """Ответ на завершение смены (счётчики — как в StartShiftResponse)."""
+    """Ответ на завершение смены (счётчики — как в StartShiftResponse).
+
+    shift_status: `off` — смену закрыли сразу (активных заказов не было);
+    `ending` — «заканчивает смену» с активными заказами: они остаются за
+    курьером, новых не приходит, и смена закроется сама (`off`), когда
+    последний заказ доставлен/отменён/снят (репорт Макара). Счётчик
+    active_orders показывает, сколько заказов осталось довезти.
+
+    ended_at — время обработки этого запроса shift/end. При `ending` смена
+    ещё не закрыта: фактическое закрытие произойдёт позже и отдельного
+    поля «время автозакрытия» в контракте пока нет.
+    """
     courier_id: int = Field(..., examples=[12])
-    shift_status: ShiftStatus = Field(ShiftStatus.OFF, examples=[ShiftStatus.OFF])
+    shift_status: ShiftStatus = Field(
+        ShiftStatus.OFF, examples=[ShiftStatus.ENDING]
+    )
     active_orders: int = Field(0, ge=0, examples=[2])
     max_active_orders: int = Field(10, ge=1, examples=[10])
     ended_at: datetime
@@ -65,7 +78,9 @@ class ShiftStatusResponse(BaseModel):
 
     Тот же набор полей, что и у start/end: мобильный экран рисует статус
     и счётчик из одного и того же ответа (восстановление после старта
-    приложения — без «щёлкать смену, чтобы узнать состояние»).
+    приложения — без «щёлкать смену, чтобы узнать состояние»). Статусы:
+    free/busy — на смене, ending — заканчивает (довозит последние),
+    off — не на смене.
     """
     courier_id: int = Field(..., examples=[12])
     shift_status: ShiftStatus = Field(..., examples=[ShiftStatus.FREE])

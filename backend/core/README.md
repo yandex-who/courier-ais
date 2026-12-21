@@ -118,9 +118,9 @@ dispatch (как у клиентских заказов); не геокодир�
 | `GET /v1/orders/{id}` | участники | карточка с ценой (вычисляется на лету) |
 | `PATCH /v1/orders/{id}` | client-владелец / admin | изменение до «Забран»; после — `409 order_not_editable` |
 | `POST /v1/orders/{id}/cancel` | client / admin | отмена с обязательной причиной; после «Забран» клиентом — `409` |
-| `POST /v1/couriers/shift/start` | courier | открыть смену: `shift_status` → `free`, событие `courier.shift_changed`; в ответе счётчик active_orders/max_active_orders |
-| `POST /v1/couriers/shift/end` | courier | закрыть смену: `shift_status` → `off`, событие `courier.shift_changed`; с активными заказами — 409 `active_orders_exist` (сначала довезти/отказаться, потом закрыть смену) |
-| `GET /v1/couriers/shift` | courier | текущая смена + счётчик активных заказов (экран переключателя смены) |
+| `POST /v1/couriers/shift/start` | courier | открыть смену: `shift_status` → `free` (или `busy`, если лимит активных заказов уже полон; в т.ч. из `ending` — передумал заканчивать), событие `courier.shift_changed`; в ответе счётчик active_orders/max_active_orders |
+| `POST /v1/couriers/shift/end` | courier | закрыть смену: без активных заказов → `off` сразу; с активными → `ending` «заканчивает смену» (200, репорт Макара): заказы остаются за курьером, новых не назначается, а когда последний закрыт (доставлен/отменён/отказ/снятие) — ядро само переведёт в `off` |
+| `GET /v1/couriers/shift` | courier | текущая смена (free/busy/ending/off) + счётчик активных заказов (экран переключателя смены) |
 | `GET /v1/couriers/orders` | courier | активные назначенные заказы (assigned/picked_up/in_transit) |
 | `GET /v1/couriers/orders/{id}` | courier | карточка назначенного заказа (только свои) |
 | `POST /v1/couriers/orders/{id}/status` | courier | «Забран»→«В пути»→«Доставлен», пропуск — `409` |
@@ -130,8 +130,8 @@ dispatch (как у клиентских заказов); не геокодир�
 
 | Эндпойнт | Кто вызывает |
 |---|---|
-| `GET /internal/couriers/available` — кандидаты автоназначения: `[{courier_id, shift_status, active_orders, max_active_orders, degraded}]`, только на смене, «Активна» и со свободным лимитом; `degraded=true` — нет свежей точки в tracking (курьер остаётся в списке, dispatch фильтрует сам) | dispatch (очередь назначений, sweeper) |
-| `POST /internal/orders/{id}/assign` — валидирует курьера и заказ: 200 / 409 `{code,current_status,reason}` (`order_not_assignable`, `courier_off_shift`, `courier_limit_reached`) / 404 (заказа или курьера нет) | dispatch (M7) |
+| `GET /internal/couriers/available` — кандидаты автоназначения: `[{courier_id, shift_status, active_orders, max_active_orders, degraded}]`, только `free`/`busy` (ending и off новых заказов не получают — репорт Макара), «Активна» и со свободным лимитом; `degraded=true` — нет свежей точки в tracking (курьер остаётся в списке, dispatch фильтрует сам) | dispatch (очередь назначений, sweeper) |
+| `POST /internal/orders/{id}/assign` — валидирует курьера и заказ: 200 / 409 `{code,current_status,reason}` (`order_not_assignable`, `courier_off_shift` — off И ending, `courier_limit_reached`) / 404 (заказа или курьера нет) | dispatch (M7) |
 | `GET /internal/orders/pending?limit=50` — снимки `created`, не тестовые, старые первыми | dispatch (ФТ-25) |
 | `GET /internal/orders/{id}/participant?user_id&role` | tracking (M10, WebSocket) |
 | `GET /internal/couriers/{courier_id}/orders/active` | dispatch (M8, маршрут) |
@@ -146,7 +146,7 @@ dispatch (как у клиентских заказов); не геокодир�
 | `order.assigned` | `/internal/orders/{id}/assign` (успех) |
 | `order.released` | отказ курьера / снятие |
 | `order.status_changed` | отмена, статусы курьером |
-| `courier.shift_changed` | `POST /v1/couriers/shift/start\|end` (при реальном изменении статуса) |
+| `courier.shift_changed` | `POST /v1/couriers/shift/start\|end` и пересчёт по лимиту (в т.ч. авто-`off` у `ending` после последнего заказа); при реальном изменении статуса |
 
 В каждом снимке заказа (OrderSnapshot) есть пара идентификаторов курьера:
 `courier_id` — couriers.id (как в БД), `courier_user_id` — users.id того же
@@ -173,22 +173,33 @@ ORDER_SIZE_COEF_L=1.6
 **Смены и автоназначение**: курьер выходит на смену через `POST /v1/couriers/shift/start`
 (статус в БД меняется реально, событие `courier.shift_changed` уходит той же
 транзакцией). После этого он виден в `GET /internal/couriers/available`, пока
-`shift_status != off` и активных заказов (assigned/picked_up/in_transit) меньше
-`max_active_orders`. При `assign` ядро перепроверяет смену и лимит ПОД
+`shift_status` в `free`/`busy` и активных заказов (assigned/picked_up/in_transit)
+меньше `max_active_orders`. При `assign` ядро перепроверяет смену и лимит ПОД
 блокировкой (FOR UPDATE заказа и профиля) — гонка «курьер ушёл со смены между
 /available и /assign» даёт 409, а не назначение сверх лимита. Отказ по любой
 причине не оставляет записей: проверки идут до мутаций заказа/журнала/outbox.
+
+**ending — «заканчивает смену» (репорт Макара)**: `shift/end` с активными
+заказами больше не отвечает 409, а ставит `ending`: заказы остаются за
+курьером, `/internal/couriers/available` его больше не отдаёт (кандидаты —
+только `free`/`busy`), и когда последний активный заказ закрыт (доставлен /
+отменён / отказ / снятие), пересчёт по лимиту сам переводит курьера в `off`
+— событием `courier.shift_changed`, как и любой переход. `shift/start` из
+`ending` возвращает в строй (`free`, либо `busy` при полном лимите) (передумал).
+Миграция `0005_shift_status_ending`
+добавляет значение в enum Postgres.
 
 **Пересчёт free/busy по лимиту (задача 9 плана)**: «Свободен/Занят» —
 вычислимый статус, а не ручной флаг. Каждая мутация заказа, меняющая число
 активных заказов курьера (assign / отказ / статусы / отмена), той же
 транзакцией пересчитывает смену по чистому правилу
 `app/modules/couriers/shift_rules.py::resolve_shift_status`: активных ≥
-лимита → `busy` (событие `courier.shift_changed`), слот освободился → `free`.
-`off` пересчёт не трогает — «Не на смене» ставится только руками через
-`shift/end`. Подписчик dispatch на `shift_changed` обходит очередь и когда
-курьер освободился, а не только когда вышел на смену. Дефолт лимита — 10
-(миграция `0002_courier_limit_10`; существующие строки не трогаются).
+лимита → `busy` (событие `courier.shift_changed`), слот освободился → `free`,
+у `ending` счетчик обнулился → `off`. `off` пересчёт не трогает — «Не на
+смене» ставится только руками через `shift/end`. Подписчик dispatch на
+`shift_changed` обходит очередь и когда курьер освободился, а не только
+когда вышел на смену. Дефолт лимита — 10 (миграция `0002_courier_limit_10`;
+существующие строки не трогаются).
 
 **Смена и координаты в available (задача 10)**: `/internal/couriers/available`
 возвращает кандидатов на смене, с пользователем «Активна» (заблокированный

@@ -113,10 +113,10 @@ export interface paths {
         };
         /**
          * Текущая смена курьера
-         * @description Статус смены (free/busy/off) и счётчик активных заказов —
-         *     для экрана переключателя смены (восстановление состояния после старта
-         *     приложения без повторного «щелчка» сменой). Требуется Bearer JWT роли COURIER
-         *     и одобренная заявка курьера.
+         * @description Статус смены (free/busy/ending/off) и счётчик активных
+         *     заказов — для экрана переключателя смены (восстановление состояния после
+         *     старта приложения без повторного «щелчка» сменой). Требуется Bearer JWT
+         *     роли COURIER и одобренная заявка курьера.
          *
          *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,
          *     профиля нет или заявка не одобрена (users.status != 'active').
@@ -142,11 +142,13 @@ export interface paths {
         /**
          * Открыть смену
          * @description Курьер выходит на смену: `shift_status` в БД меняется на
-         *     `free`, публикуется `courier.shift_changed` (той же транзакцией). После этого
+         *     `free` (или сразу на `busy`, если лимит активных заказов уже полон),
+         *     публикуется `courier.shift_changed` (той же транзакцией). После этого
          *     курьер виден в `/internal/couriers/available` для автоназначения, пока не
-         *     заполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без
+         *     заполнит лимит активных заказов. Работает и из `ending` (передумал заканчивать
+         *     смену) — курьер снова в строю. Повторный вызов в статусе `free` — 200 без
          *     изменений и без события (идемпотентно). Если курьер вышел на смену с полным
-         *     лимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных
+         *     лимитом — ответ вернёт `busy`-статус, пересчитанный по счётчику активных
          *     заказов (мобильный экран показывает счётчик из этого же ответа).
          *
          *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,
@@ -170,21 +172,26 @@ export interface paths {
         put?: never;
         /**
          * Закрыть смену
-         * @description Курьер уходит со смены: `shift_status` в БД меняется на
-         *     `off`, публикуется `courier.shift_changed` (той же транзакцией).
-         *     Автоназначение перестаёт предлагать этому курьеру новые заказы
-         *     (`/internal/couriers/available` его не возвращает).
+         * @description Курьер закрывает смену — сразу или «доездом» (репорт
+         *     Макара: прежний 409 не выпускал курьера с непрерывным потоком заказов —
+         *     dispatch продолжал назначать, пока статус не `off`).
          *
-         *     **Со сменой нельзя уйти с активными заказами** (`assigned` / `picked_up` /
-         *     `in_transit`): 409 `active_orders_exist` — сначала довезти заказы (или
-         *     отказаться до забора, либо администратор переназначает), затем закрыть
-         *     смену. Кнопку в приложении при активных заказах блокируют и так — контракт
-         *     защищает инвариант независимо от клиента. Повторный вызов в статусе `off`
-         *     — 200 без изменений и без события (идемпотентность).
+         *     - **Активных заказов нет** (`assigned` / `picked_up` / `in_transit`) —
+         *       `shift_status` → `off`, публикуется `courier.shift_changed` (той же
+         *       транзакцией), автоназначение перестаёт предлагать курьеру новые заказы.
+         *     - **Активные заказы есть** — `shift_status` → `ending` («заканчивает
+         *       смену»), тоже 200: активные заказы остаются за курьером, а новые больше
+         *       не назначаются (`/internal/couriers/available` отдаёт только `free`/`busy`).
+         *       Когда последний активный заказ закрыт (доставлен / отменён / отказ /
+         *       снятие), ядро само переводит курьера в `off` — повторно нажимать ничего
+         *       не нужно. Передумал — `shift/start` из `ending` возвращает в строй (`free`,
+         *       либо `busy`, если лимит полон).
+         *
+         *     Повторный вызов в статусе `off`/`ending` — 200 без изменений и без события
+         *     (идемпотентность).
          *
          *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,
-         *     профиля нет или заявка не одобрена (users.status != 'active'), `409` —
-         *     у курьера есть активные заказы.
+         *     профиля нет или заявка не одобрена (users.status != 'active').
          */
         post: operations["end_shift_v1_couriers_shift_end_post"];
         delete?: never;
@@ -463,7 +470,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/partners/orders": {
+    "/v1/partners/register": {
         parameters: {
             query?: never;
             header?: never;
@@ -472,7 +479,75 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Создать заказ от партнёра */
+        /**
+         * Регистрация партнёра (заявка + тестовый ключ)
+         * @description Создаёт заявку партнёра в статусе `pending` и выдаёт ТЕСТОВЫЙ ключ
+         *     `pk_test_…` + секрет вебхука — оба показываются РОВНО один раз, в этом
+         *     ответе: ключ сохраняется только у партнёра, в БД остаётся sha256-хэш.
+         *
+         *     Пока заявка не одобрена админом (`POST /v1/admin/partners/{id}/approve`,
+         *     M5), партнёр может создавать только тестовые заказы (is_test=true).
+         *     После одобрения перевыпуск ключа (`POST /v1/partners/key/reissue`) даёт
+         *     рабочий ключ `pk_live_…`.
+         *
+         *     webhook_url — только https.
+         */
+        post: operations["register_partner_v1_partners_register_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/partners/key/reissue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Перевыпуск ключа (атомарно)
+         * @description Старый ключ и секрет вебхука умирают в тот же момент. Новый ключ
+         *     наследует тип по статусу партнёра: pending — `pk_test_…`, active —
+         *     `pk_live_…`. Показывается РОВНО один раз — в этом ответе; скопируйте.
+         *
+         *     Аутентификация — по ещё живому старому ключу.
+         */
+        post: operations["reissue_key_v1_partners_key_reissue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/partners/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Свои заказы (активные / история / все) */
+        get: operations["list_partner_orders_v1_partners_orders_get"];
+        put?: never;
+        /**
+         * Создать заказ от партнёра (идемпотентно по external_id)
+         * @description Повторный запрос с тем же `external_id` возвращает СОЗДАННЫЙ РАНЕЕ заказ
+         *     (200, не 201) — дубля не создаёт (уникальный индекс `(partner_id,
+         *     external_id)`).
+         *
+         *     Ключ `pk_test_…` (или `is_test=true`) создаёт тестовый заказ: он не
+         *     назначается курьерам и не попадает в отчёты (НЭ8).
+         *
+         *     Адреса: если `lat`/`lon` не переданы — координаты подбирает геокодер;
+         *     адрес не определён — 422 `address_not_geocoded`.
+         *
+         *     Партнёр в `pending` может создавать только тестовые заказы: рабочий
+         *     запрос (pk_live + is_test=false) — 403 `partner_pending`.
+         */
         post: operations["create_partner_order_v1_partners_orders_post"];
         delete?: never;
         options?: never;
@@ -489,8 +564,52 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Пакетное создание заказов */
+        /**
+         * Пакетное создание заказов (до 50)
+         * @description Построчный результат: `created` + `failed` (external_id, код, причина);
+         *     частичный успех допустим. Батч больше 50 — 422 целиком (схема запроса).
+         *     Дубли `external_id` внутри одного батча — в `failed` c кодом
+         *     `duplicate_in_batch`. Идемпотентные повторы (уже созданные external_id) —
+         *     в `created`, как успешные строки.
+         */
         post: operations["batch_create_partner_orders_v1_partners_orders_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/partners/orders/{order_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Статус заказа по id */
+        get: operations["get_partner_order_v1_partners_orders__order_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/partners/orders/external/{external_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Статус заказа по external_id (интеграционный поллинг)
+         * @description Основная ручка опроса статуса внешней ИС: она знает только свой external_id.
+         */
+        get: operations["get_partner_order_by_external_v1_partners_orders_external__external_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -506,7 +625,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Отменить заказ (партнёром) */
+        /**
+         * Отменить заказ (партнёром)
+         * @description Отмена своего заказа в статусах `created`/`assigned` (до «Забран»),
+         *     причина обязательна. После «Забран» — 409 `invalid_transition`.
+         *     Чужой заказ — 404.
+         */
         post: operations["cancel_partner_order_v1_partners_orders__order_id__cancel_post"];
         delete?: never;
         options?: never;
@@ -522,7 +646,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Обновить URL вебхука */
+        /**
+         * Обновить URL вебхука
+         * @description Только https. Сам секрет подписи не меняется — только URL, куда шлёт notify.
+         */
         put: operations["update_webhook_v1_partners_webhook_put"];
         post?: never;
         delete?: never;
@@ -892,6 +1019,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/orders/{order_id}/route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Маршрут заказа
+         * @description Маршрут курьера заказа из dispatch (`GET /internal/routing/{courier_id}`):
+         *     геометрия GeoJSON LineString в порядке `[lon, lat]`, остановки (забор и
+         *     доставка всех заказов курьера), расстояние, длительность и флаг
+         *     `degraded` (OSRM недоступен — dispatch вернул прямые отрезки).
+         *
+         *     Карта в admin-web рисует эту геометрию вместо схематичной прямой; 404 —
+         *     штатный ответ «маршрута нет» (заказ без курьера или dispatch ещё не
+         *     строил маршрут), фронтенд в этом случае показывает резервную SVG-схему.
+         *
+         *     - 404 — заказ не найден, курьер не назначен или маршрут не построен;
+         *     - 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).
+         */
+        get: operations["order_route_v1_admin_orders__order_id__route_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/dashboard": {
         parameters: {
             query?: never;
@@ -907,7 +1064,8 @@ export interface paths {
          *
          *     - `orders_active` — created+assigned+picked_up+in_transit;
          *     - `orders_in_transit` / `orders_delivered` — по статусу;
-         *     - `couriers_free/busy/off` — по shift_status профилей;
+         *     - `couriers_free/busy/ending/off` — по shift_status профилей (`ending` —
+         *       «заканчивает смену»: довозит активные заказы, новых не получает);
          *     - `pending_moderation` — заявки курьеров (без профиля) + заявки партнёров;
          *     - `problematic_orders` — тот же расчёт, что у `/orders/problematic`;
          *     - `avg_delivery_minutes` — среднее «создание → Доставлен» по всем
@@ -1351,6 +1509,12 @@ export interface components {
              */
             couriers_busy: number;
             /**
+             * Couriers Ending
+             * @default 0
+             * @example 1
+             */
+            couriers_ending: number;
+            /**
              * Couriers Off
              * @default 0
              * @example 20
@@ -1382,6 +1546,16 @@ export interface components {
         /**
          * EndShiftResponse
          * @description Ответ на завершение смены (счётчики — как в StartShiftResponse).
+         *
+         *     shift_status: `off` — смену закрыли сразу (активных заказов не было);
+         *     `ending` — «заканчивает смену» с активными заказами: они остаются за
+         *     курьером, новых не приходит, и смена закроется сама (`off`), когда
+         *     последний заказ доставлен/отменён/снят (репорт Макара). Счётчик
+         *     active_orders показывает, сколько заказов осталось довезти.
+         *
+         *     ended_at — время обработки этого запроса shift/end. При `ending` смена
+         *     ещё не закрыта: фактическое закрытие произойдёт позже и отдельного
+         *     поля «время автозакрытия» в контракте пока нет.
          */
         EndShiftResponse: {
             /**
@@ -1391,7 +1565,7 @@ export interface components {
             courier_id: number;
             /**
              * @default off
-             * @example off
+             * @example ending
              */
             shift_status: components["schemas"]["ShiftStatus"];
             /**
@@ -1422,6 +1596,23 @@ export interface components {
          * @enum {string}
          */
         Initiator: "client" | "courier" | "admin" | "partner" | "system";
+        /**
+         * LineStringGeometry
+         * @description Геометрия маршрута в формате GeoJSON: координаты [lon, lat].
+         */
+        LineStringGeometry: {
+            /**
+             * Type
+             * @default LineString
+             * @constant
+             */
+            type: "LineString";
+            /** Coordinates */
+            coordinates: [
+                number,
+                number
+            ][];
+        };
         /**
          * LoginRequest
          * @description Вход в систему.
@@ -1684,6 +1875,51 @@ export interface components {
             updated_at: string;
         };
         /**
+         * OrderRouteResponse
+         * @description Маршрут курьера для карты заказа в admin-web.
+         *
+         *     order_id — запрошенный заказ; courier_id — его курьер (маршрут общий
+         *     на все заказы курьера, в stops — все его остановки). geometry —
+         *     GeoJSON LineString [lon, lat]; None — dispatch не вернул геометрию.
+         *     degraded=true — OSRM недоступен, dispatch построил прямые отрезки.
+         */
+        OrderRouteResponse: {
+            /**
+             * Order Id
+             * @example 15
+             */
+            order_id: number;
+            /**
+             * Courier Id
+             * @example 12
+             */
+            courier_id: number;
+            /**
+             * Distance Km
+             * @example 12.5
+             */
+            distance_km: number;
+            /**
+             * Duration Min
+             * @example 35
+             */
+            duration_min: number;
+            /**
+             * Degraded
+             * @default false
+             * @example false
+             */
+            degraded: boolean;
+            /** Stops */
+            stops: components["schemas"]["RouteStop"][];
+            geometry?: components["schemas"]["LineStringGeometry"] | null;
+            /**
+             * Built At
+             * @example 2026-12-07T12:00:00+00:00
+             */
+            built_at: string;
+        };
+        /**
          * OrderShortResponse
          * @description Сокращённое представление заказа для списков.
          */
@@ -1859,8 +2095,40 @@ export interface components {
             fragile: boolean;
         };
         /**
+         * PartnerAddressInput
+         * @description Адрес в партнёрском заказе: как AddressInput клиента — текст
+         *     обязателен, координаты опциональны (их доберёт геокодер; в БД и
+         *     событиях лежит Address из common.event_models с lat/lon).
+         */
+        PartnerAddressInput: {
+            /**
+             * Text
+             * @example Лиговский пр., д. 50
+             */
+            text: string;
+            /**
+             * Lat
+             * @example 59.92
+             */
+            lat?: number | null;
+            /**
+             * Lon
+             * @example 30.36
+             */
+            lon?: number | null;
+            /**
+             * Extra
+             * @example склад 2
+             */
+            extra?: string | null;
+        };
+        /**
          * PartnerBatchCreateRequest
-         * @description Пакетное создание заказов от партнёра.
+         * @description Пакетное создание заказов от партнёра (задача 15).
+         *
+         *     До 50 заказов (BATCH_MAX_SIZE); 51-й и дальше — 422 целиком (батч не
+         *     режется автоматически: партнёр делит сам, построчный результат с
+         *     частичным успехом — внутри допустимого размера).
          */
         PartnerBatchCreateRequest: {
             /** Orders */
@@ -1868,7 +2136,13 @@ export interface components {
         };
         /**
          * PartnerBatchCreateResponse
-         * @description Ответ на пакетное создание заказов.
+         * @description Ответ на пакетное создание: построчный результат.
+         *
+         *     created — созданные (и идемпотентные повторы external_id); failed —
+         *     строки с external_id и причиной отказа (геокодер/валидация),
+         *     частичный успех допустим. Дубли external_id внутри одного батча —
+         *     в failed с duplicate_in_batch: партнёр должен видеть конфликт,
+         *     а не получить два заказа.
          */
         PartnerBatchCreateResponse: {
             /** Created */
@@ -1894,7 +2168,7 @@ export interface components {
         };
         /**
          * PartnerCancelRequest
-         * @description Отмена заказа партнёром.
+         * @description Отмена заказа партнёром: причина обязательна (как у клиента).
          */
         PartnerCancelRequest: {
             /**
@@ -1902,6 +2176,43 @@ export interface components {
              * @example Отмена клиентом магазина
              */
             reason: string;
+        };
+        /**
+         * PartnerKeyResponse
+         * @description Выдача ключа: показывается РОВНО один раз — сейчас и скопировать.
+         *
+         *     api_key — сам ключ (в БД останется только хэш); webhook_secret —
+         *     секрет подписи исходящих вебхуков (X-Signature: HMAC-SHA256
+         *     сырое тело, секрет; шлёт notify). Оба значения не запрашиваются
+         *     повторно из API: утерянный ключ — перевыпуск.
+         */
+        PartnerKeyResponse: {
+            /**
+             * Partner Id
+             * @example 5
+             */
+            partner_id: number;
+            /**
+             * Name
+             * @example Магазин «Ромашка»
+             */
+            name: string;
+            /**
+             * Status
+             * @example pending
+             * @example active
+             */
+            status: string;
+            /**
+             * Api Key
+             * @example pk_test_0123456789abcdef0123456789abcdef
+             */
+            api_key: string;
+            /**
+             * Webhook Secret
+             * @example 3f44c9b58c6f1e0d1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081
+             */
+            webhook_secret: string;
         };
         /**
          * PartnerModerationResponse
@@ -1932,6 +2243,11 @@ export interface components {
         /**
          * PartnerOrderCreateRequest
          * @description Создание одного заказа от партнёра через API.
+         *
+         *     Идемпотентность — по (partner_id, external_id): повторный запрос
+         *     с тем же external_id возвращает СОЗДАННЫЙ РАНЕЕ заказ (200, не 201),
+         *     дубля не создаёт. Тестовый ключ (pk_test_*) даёт is_test=true — такие
+         *     заказы не назначаются курьерам и не попадают в отчёты (НЭ8).
          */
         PartnerOrderCreateRequest: {
             /**
@@ -1939,8 +2255,8 @@ export interface components {
              * @example SHOP-2050
              */
             external_id: string;
-            pickup: components["schemas"]["Address"];
-            dropoff: components["schemas"]["Address"];
+            pickup: components["schemas"]["PartnerAddressInput"];
+            dropoff: components["schemas"]["PartnerAddressInput"];
             parcel: components["schemas"]["Parcel"];
             recipient: components["schemas"]["Recipient"];
             /**
@@ -1957,7 +2273,7 @@ export interface components {
         };
         /**
          * PartnerOrderResponse
-         * @description Ответ на создание заказа партнёром.
+         * @description Ответ на создание/отмену заказа партнёром и строка батча.
          */
         PartnerOrderResponse: {
             /**
@@ -1973,10 +2289,111 @@ export interface components {
             /** @example created */
             status: components["schemas"]["OrderStatus"];
             /**
+             * Is Test
+             * @default false
+             * @example false
+             */
+            is_test: boolean;
+            /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+        };
+        /**
+         * PartnerOrdersListResponse
+         * @description Список заказов партнёра (свои — по partner_id, только свои).
+         */
+        PartnerOrdersListResponse: {
+            /** Items */
+            items: components["schemas"]["PartnerOrderResponse"][];
+            /**
+             * Total
+             * @default 0
+             * @example 10
+             */
+            total: number;
+        };
+        /**
+         * PartnerRegisterRequest
+         * @description Регистрация партнёра: заявка на модерацию + тестовый ключ.
+         *
+         *     Создаёт партнёра в status='pending' с тестовым ключом pk_test_*
+         *     (задача 14). После approve админом доступен перевыпуск на рабочий
+         *     ключ pk_live_* (POST /v1/partners/key/reissue) — тестовый ключ при
+         *     этом умирает.
+         */
+        PartnerRegisterRequest: {
+            /**
+             * Name
+             * @example Магазин «Ромашка»
+             */
+            name: string;
+            /**
+             * Webhook Url
+             * @example https://shop.example.com/webhooks/delivery
+             */
+            webhook_url?: string | null;
+        };
+        /**
+         * PartnerStatusResponse
+         * @description Статус заказа партнёра по external_id.
+         */
+        PartnerStatusResponse: {
+            /**
+             * Id
+             * @example 2050
+             */
+            id: number;
+            /**
+             * External Id
+             * @example SHOP-2050
+             */
+            external_id: string;
+            /** @example in_transit */
+            status: components["schemas"]["OrderStatus"];
+            /**
+             * Is Test
+             * @default false
+             * @example false
+             */
+            is_test: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * PartnerWebhookUpdateResponse
+         * @description Подтверждение обновления URL вебхука (PUT /v1/partners/webhook).
+         *
+         *     Ревью PR: раньше ручка отвечала PartnerKeyResponse с фиктивными
+         *     строками «(unchanged — shown once at issue)» вместо ключа/секрета.
+         *     Ключ и секрет показываются РОВНО один раз (register/reissue) — здесь
+         *     их нет вообще: только кто, в каком статусе и куда теперь шлёт notify.
+         */
+        PartnerWebhookUpdateResponse: {
+            /**
+             * Partner Id
+             * @example 5
+             */
+            partner_id: number;
+            /**
+             * Name
+             * @example Магазин «Ромашка»
+             */
+            name: string;
+            /**
+             * Status
+             * @example active
+             */
+            status: string;
+            /**
+             * Webhook Url
+             * @example https://shop.example.com/webhooks/delivery
+             */
+            webhook_url?: string | null;
         };
         /**
          * PendingCourierResponse
@@ -2288,6 +2705,41 @@ export interface components {
             role: string;
         };
         /**
+         * ReissueKeyResponse
+         * @description Перевыпуск ключа (задача 15): новый ключ + тот же тип, старый умирает.
+         *
+         *     Формат не расширяет PartnerKeyResponse — отдельный класс для ясности
+         *     в OpenAPI (у админ-web/партнёра одинаковый контракт выдачи).
+         */
+        ReissueKeyResponse: {
+            /**
+             * Partner Id
+             * @example 5
+             */
+            partner_id: number;
+            /**
+             * Name
+             * @example Магазин «Ромашка»
+             */
+            name: string;
+            /**
+             * Status
+             * @example pending
+             * @example active
+             */
+            status: string;
+            /**
+             * Api Key
+             * @example pk_test_0123456789abcdef0123456789abcdef
+             */
+            api_key: string;
+            /**
+             * Webhook Secret
+             * @example 3f44c9b58c6f1e0d1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081
+             */
+            webhook_secret: string;
+        };
+        /**
          * RejectCourierRequest
          * @description Отклонение заявки курьера: причина обязательна (в лог + админ-панель).
          */
@@ -2310,17 +2762,63 @@ export interface components {
             reason: string;
         };
         /**
+         * RouteStop
+         * @description Остановка маршрута курьера (забор или доставка заказа).
+         *
+         *     stop_type — "pickup" | "dropoff"; seq — порядок в маршруте (с 1).
+         */
+        RouteStop: {
+            /**
+             * Order Id
+             * @example 1050
+             */
+            order_id: number;
+            /**
+             * Stop Type
+             * @example pickup
+             */
+            stop_type: string;
+            /**
+             * Address Text
+             * @example Невский пр., д. 28
+             */
+            address_text: string;
+            /**
+             * Lat
+             * @example 59.9355
+             */
+            lat: number;
+            /**
+             * Lon
+             * @example 30.3257
+             */
+            lon: number;
+            /**
+             * Seq
+             * @example 1
+             */
+            seq: number;
+            /**
+             * Degraded
+             * @default false
+             * @example false
+             */
+            degraded: boolean;
+        };
+        /**
          * ShiftStatus
          * @enum {string}
          */
-        ShiftStatus: "free" | "busy" | "off";
+        ShiftStatus: "free" | "busy" | "ending" | "off";
         /**
          * ShiftStatusResponse
          * @description GET /v1/couriers/shift — текущая смена для экрана переключателя.
          *
          *     Тот же набор полей, что и у start/end: мобильный экран рисует статус
          *     и счётчик из одного и того же ответа (восстановление после старта
-         *     приложения — без «щёлкать смену, чтобы узнать состояние»).
+         *     приложения — без «щёлкать смену, чтобы узнать состояние»). Статусы:
+         *     free/busy — на смене, ending — заканчивает (довозит последние),
+         *     off — не на смене.
          */
         ShiftStatusResponse: {
             /**
@@ -2482,13 +2980,17 @@ export interface components {
         /**
          * WarehouseUpdateRequest
          * @description Обновление адреса склада по умолчанию (Address из common.event_models).
+         *
+         *     Склад — адрес забора «по умолчанию»: подставляется партнёрской ИС
+         *     в pickup, если конкретный заказ не задает свой адрес забора.
+         *     Хранится в partners.default_warehouse для UI/справки.
          */
         WarehouseUpdateRequest: {
             warehouse: components["schemas"]["Address"];
         };
         /**
          * WebhookUpdateRequest
-         * @description Обновление URL вебхука партнёра.
+         * @description Обновление URL вебхука: только https (как при регистрации).
          */
         WebhookUpdateRequest: {
             /**
@@ -2810,23 +3312,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description У курьера есть активные заказы — смену закрывать нельзя, статус смены не меняется */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "code": "active_orders_exist",
-                     *       "current_status": "busy",
-                     *       "reason": "Courier has 2 active orders; deliver, refuse or reassign them before ending the shift",
-                     *       "active_orders": 2
-                     *     }
-                     */
                     "application/json": unknown;
                 };
             };
@@ -3521,11 +4006,113 @@ export interface operations {
             };
         };
     };
+    register_partner_v1_partners_register_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PartnerRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerKeyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reissue_key_v1_partners_key_reissue_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReissueKeyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_partner_orders_v1_partners_orders_get: {
+        parameters: {
+            query?: {
+                /** @description только активные */
+                active?: boolean;
+                /** @description только завершённые */
+                history?: boolean;
+                page?: number;
+                page_size?: number;
+            };
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerOrdersListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_partner_order_v1_partners_orders_post: {
         parameters: {
             query?: never;
             header?: {
-                "x-api-key"?: string | null;
+                "X-API-Key"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3560,7 +4147,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                "x-api-key"?: string | null;
+                "X-API-Key"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3591,11 +4178,77 @@ export interface operations {
             };
         };
     };
+    get_partner_order_v1_partners_orders__order_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_partner_order_by_external_v1_partners_orders_external__external_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                external_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartnerStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cancel_partner_order_v1_partners_orders__order_id__cancel_post: {
         parameters: {
             query?: never;
             header?: {
-                "x-api-key"?: string | null;
+                "X-API-Key"?: string | null;
             };
             path: {
                 order_id: number;
@@ -3614,7 +4267,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PartnerOrderResponse"];
+                    "application/json": components["schemas"]["PartnerStatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3632,7 +4285,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                "x-api-key"?: string | null;
+                "X-API-Key"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3649,9 +4302,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PartnerWebhookUpdateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3669,7 +4320,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                "x-api-key"?: string | null;
+                "X-API-Key"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4261,6 +4912,51 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    order_route_v1_admin_orders__order_id__route_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderRouteResponse"];
+                };
+            };
+            /** @description Заказ, курьер или маршрут не найден */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Сервис маршрутов dispatch недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

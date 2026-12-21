@@ -38,7 +38,9 @@ class TestOrderStatusContract:
 
 class TestShiftStatusContract:
     def test_all_shift_statuses(self):
-        assert {s.value for s in ShiftStatus} == {"free", "busy", "off"}
+        # ending — «заканчивает смену» (репорт Макара): курьер довозит
+        # активные заказы, новых не получает; см. shift_rules.resolve_shift_status.
+        assert {s.value for s in ShiftStatus} == {"free", "busy", "ending", "off"}
 
 
 class TestInitiatorContract:

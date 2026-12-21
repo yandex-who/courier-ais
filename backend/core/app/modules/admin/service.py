@@ -484,6 +484,7 @@ class AdminService:
             "orders_delivered": counts.get(OrderStatus.DELIVERED.value, 0),
             "couriers_free": shift_counts.get(ShiftStatus.FREE.value, 0),
             "couriers_busy": shift_counts.get(ShiftStatus.BUSY.value, 0),
+            "couriers_ending": shift_counts.get(ShiftStatus.ENDING.value, 0),
             "couriers_off": shift_counts.get(ShiftStatus.OFF.value, 0),
             "pending_moderation": pending,
             "problematic_orders": len(problematic),
