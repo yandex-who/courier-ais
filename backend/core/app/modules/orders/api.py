@@ -16,6 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.enums import OrderStatus
 from common.event_models import Address
 from app.dependencies import get_db_session, get_token_data
+from app.modules.admin.routing import (
+    DispatchRouting,
+    RoutingUnavailableError,
+    get_routing,
+)
+from app.modules.admin.schemas import OrderRouteResponse
 from app.modules.orders.geocoder import (
     DispatchGeocoder,
     GeocodeNotFoundError,
@@ -480,6 +486,69 @@ async def cancel_order(
     except StatusConflictError as e:
         return _conflict(e)  # type: ignore[return-value]
     return _card(order)
+
+
+@router.get(
+    "/{order_id}/route",
+    response_model=OrderRouteResponse,
+    summary="Маршрут курьера по заказу",
+    description="""
+Маршрут курьера, назначенного на заказ (геометрия OSRM из dispatch,
+`GET /internal/routing/{courier_id}`): GeoJSON LineString в порядке
+`[lon, lat]`, остановки, расстояние, длительность и флаг `degraded`
+(OSRM недоступен — dispatch вернул прямые отрезки).
+
+Доступно участникам заказа: клиенту-владельцу, назначенному курьеру и
+администратору. Карта в мобильном приложении рисует эту геометрию вместо
+схематичной прямой. Маршрут общий на все активные заказы курьера
+(в `stops` — все его остановки).
+
+- 404 — заказа нет / он не ваш, курьер не назначен или маршрут ещё не
+  построен (dispatch ответил 404);
+- 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).
+""",
+    responses={
+        401: {"description": "Токен не передан, невалиден или истёк"},
+        404: {"description": "Заказ не найден, курьер не назначен или маршрут не построен"},
+        503: {"description": "Сервис маршрутов dispatch недоступен"},
+    },
+)
+async def order_route(
+    order_id: int,
+    user: tuple[int, str] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+    routing: DispatchRouting = Depends(get_routing),
+) -> OrderRouteResponse:
+    """Маршрут курьера по заказу для карты в мобильном приложении."""
+    user_id, role = user
+    service = OrderService(db)
+    try:
+        order = await service.get_for_user(order_id, user_id, role)
+    except AccessDeniedError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except OrderNotFoundError:
+        raise _not_found()
+
+    if order.courier_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order has no assigned courier",
+        )
+
+    try:
+        route = await routing.get_route(order.courier_id)
+    except RoutingUnavailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Routing service is unavailable",
+        )
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order route not built yet",
+        )
+
+    return OrderRouteResponse(order_id=order.id, **route.model_dump())
 
 
 @router.get(

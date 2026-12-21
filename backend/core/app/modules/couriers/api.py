@@ -143,7 +143,8 @@ def _courier_card(order: Order) -> CourierOrderResponse:
 
     JSONB-колонки соответствуют схемам из orders.schemas / common.event_models:
     recipient {name, phone}, pickup/dropoff {text, lat, lon}.
-    lat/lon — координаты dropoff (куда везти, для навигации в мобилке).
+    lat/lon — координаты dropoff (куда везти), pickup_lat/pickup_lon —
+    координаты pickup (откуда забрать); обе точки нужны карте в мобилке.
     """
     return CourierOrderResponse(
         id=order.id,
@@ -151,6 +152,8 @@ def _courier_card(order: Order) -> CourierOrderResponse:
         recipient_name=order.recipient.get("name", ""),
         recipient_phone=order.recipient.get("phone", ""),
         pickup_text=order.pickup.get("text", ""),
+        pickup_lat=order.pickup.get("lat", 0.0),
+        pickup_lon=order.pickup.get("lon", 0.0),
         dropoff_text=order.dropoff.get("text", ""),
         lat=order.dropoff.get("lat", 0.0),
         lon=order.dropoff.get("lon", 0.0),
@@ -355,7 +358,8 @@ async def list_courier_orders(
 - Статус не ограничивает чтение: карточка доступна и до забора, и в пути,
   и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам
   перестаёт быть видимым);
-- lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).
+- lat/lon в ответе — координаты dropoff (куда везти), pickup_lat/pickup_lon —
+  координаты pickup (откуда забрать) — для карты в мобилке.
 
 **Коды HTTP:**
 - `401 Unauthorized` — токен не передан, недействителен или отозван
