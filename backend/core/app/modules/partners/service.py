@@ -510,13 +510,17 @@ class PartnerService:
         курьеру смену: если курьер «заканчивает» и это был его последний
         активный заказ, resolve_shift_status вернёт off — событие уйдёт
         той же транзакцией, как и у отмены через orders.
+
+        Профиль читается под FOR UPDATE: пересчёт сериализуется с другими
+        мутациями заказов и shift/start|end (не оставляет ending с нулём
+        заказов при конкурентной отмене).
         """
         from common.event_models import CourierShiftChanged
         from app.modules.couriers.shift_rules import resolve_shift_status
 
         if courier_id is None:
             return
-        profile = await self.couriers.get_profile_by_id(courier_id)
+        profile = await self.couriers.get_profile_by_id_for_update(courier_id)
         if profile is None:
             return
         # Мутация заказа ещё не в БД (autoflush=False) — flush до счётчика,

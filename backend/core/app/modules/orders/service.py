@@ -628,6 +628,14 @@ class OrderService:
                 reason="Order is already assigned to this courier",
             )
 
+        # Профили старого и нового курьера блокируем в каноническом порядке id:
+        # _recalc_courier_shift тоже берёт лок профиля, а два параллельных
+        # переназначения с разными заказами не должны взаимно блокироваться
+        # (A→B и B→A). Строка заказа уже заблокирована выше.
+        if order.status == OrderStatus.ASSIGNED and order.courier_id is not None:
+            for cid in sorted({order.courier_id, new_courier_id}):
+                await self.couriers.get_profile_by_id_for_update(cid)
+
         # Валидация нового курьера ДО снятия старого: отказ (404/409) не
         # должен оставлять заказ снятым «в никуда».
         courier, active_orders = await self._validate_courier_for_assign(
@@ -1001,11 +1009,17 @@ class OrderService:
 
         Событие публикуется ТОЛЬКО при реальном изменении статуса: обычный
         путь (лимит далеко не полон) не спамит shift_changed на каждый
-        assign — см. идемпотентность _set_shift в CourierService.
+        assign — см. идемпотентность _apply_shift в CourierService.
+
+        Профиль читается под FOR UPDATE (как в assign и shift/start|end):
+        иначе два параллельных завершения последних активных заказов оба
+        видят «ещё один активный» и оставляют курьера в ending с нулём
+        заказов, а параллельный shift/start может быть перезаписан
+        устаревшим пересчётом. Лок профиля сериализует пересчёт смены.
         """
         if courier_id is None:
             return
-        profile = await self.couriers.get_profile_by_id(courier_id)
+        profile = await self.couriers.get_profile_by_id_for_update(courier_id)
         if profile is None:
             return
         if active_orders is None:

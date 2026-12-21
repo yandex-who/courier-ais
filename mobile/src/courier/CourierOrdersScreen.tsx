@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
 import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { RootStackParamList } from "../../App";
 import { api } from "../shared/api";
@@ -20,30 +21,50 @@ const load = async (): Promise<Row[]> => (await api.courierOrders()).items.map(t
 export default function CourierOrdersScreen({ navigation }: Props) {
   useHeader(navigation, "Назначенные заказы");
 
-  // В контракте нет запроса «текущий статус смены», поэтому до первого переключения считаем «Не на смене»
-  const [shift, setShift] = useState<ShiftStatus>("off");
+  // Статус смены хранится на сервере: подтягиваем его при открытии и при
+  // возврате на экран (после перезапуска и после последнего заказа).
+  const [shift, setShift] = useState<ShiftStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
+
+  const refreshShift = useCallback(async () => {
+    try {
+      const r = await api.getShift();
+      setShift(r.shift_status);
+      setActive(r.active_orders);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Не удалось получить статус смены");
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshShift();
+    }, [refreshShift]),
+  );
 
   const onLoaded = useCallback((rows: Row[]) => {
     setActive(rows.filter((r) => !FINAL_STATUSES.includes(r.status)).length);
   }, []);
 
   const toggle = async () => {
-    if (busy) return;
+    if (busy || shift === null) return;
     setBusy(true);
     setError(null);
     try {
       if (shift === "off" || shift === "ending") {
-        // off — выходим на смену; ending — передумал заканчивать (start из ending → free)
+        // off — выходим на смену; ending — передумал заканчивать (start из ending → free/busy)
         const r = await api.startShift();
         setShift(r.shift_status ?? "free");
+        setActive(r.active_orders);
       } else {
         // free/busy: завершаем — сразу off (заказов нет) или ending «доездом»
         const r = await api.endShift();
-        setShift(r.shift_status ?? "off");
-        if ((r.shift_status ?? "off") === "off") setActive(null);
+        const next = r.shift_status ?? "off";
+        setShift(next);
+        setActive(next === "off" ? null : r.active_orders);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Не удалось сменить статус смены");
@@ -51,6 +72,21 @@ export default function CourierOrdersScreen({ navigation }: Props) {
       setBusy(false);
     }
   };
+
+  if (shift === null) {
+    return (
+      <View style={s.hint}>
+        {error ? (
+          <>
+            <Text style={s.error}>{error}</Text>
+            <BigButton title="Повторить" kind="secondary" onPress={() => void refreshShift()} />
+          </>
+        ) : (
+          <ActivityIndicator color={colors.text} />
+        )}
+      </View>
+    );
+  }
 
   const onShift = shift !== "off";
   const isEnding = shift === "ending";

@@ -46,9 +46,11 @@ class CourierRepository:
 
         Для assign: проверка смены/лимита под блокировкой — защита от гонки
         «между /available и /assign курьер ушёл со смены / набрал лимит».
-        Для смен (shift/start|end): два параллельных запроса курьера не
-        разъезжаются. На SQLite (тесты) FOR UPDATE молча игнорируется —
-        целостность до последней инстанции держит Postgres.
+        Для смен (shift/start|end) и пересчёта после мутации заказа
+        (orders/partners._recalc_courier_shift): изменение shift_status и
+        счётчик активных заказов сериализуются на строке профиля. На SQLite
+        (тесты) FOR UPDATE молча игнорируется — целостность до последней
+        инстанции держит Postgres.
         """
         res = await self.session.execute(
             select(Courier).where(Courier.id == courier_id).with_for_update()

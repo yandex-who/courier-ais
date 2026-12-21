@@ -142,12 +142,13 @@ export interface paths {
         /**
          * Открыть смену
          * @description Курьер выходит на смену: `shift_status` в БД меняется на
-         *     `free`, публикуется `courier.shift_changed` (той же транзакцией). После этого
+         *     `free` (или сразу на `busy`, если лимит активных заказов уже полон),
+         *     публикуется `courier.shift_changed` (той же транзакцией). После этого
          *     курьер виден в `/internal/couriers/available` для автоназначения, пока не
          *     заполнит лимит активных заказов. Работает и из `ending` (передумал заканчивать
-         *     смену) — курьер снова кандидат. Повторный вызов в статусе `free` — 200 без
+         *     смену) — курьер снова в строю. Повторный вызов в статусе `free` — 200 без
          *     изменений и без события (идемпотентно). Если курьер вышел на смену с полным
-         *     лимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных
+         *     лимитом — ответ вернёт `busy`-статус, пересчитанный по счётчику активных
          *     заказов (мобильный экран показывает счётчик из этого же ответа).
          *
          *     **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,
@@ -183,7 +184,8 @@ export interface paths {
          *       не назначаются (`/internal/couriers/available` отдаёт только `free`/`busy`).
          *       Когда последний активный заказ закрыт (доставлен / отменён / отказ /
          *       снятие), ядро само переводит курьера в `off` — повторно нажимать ничего
-         *       не нужно. Передумал — `shift/start` из `ending` возвращает в `free`.
+         *       не нужно. Передумал — `shift/start` из `ending` возвращает в строй (`free`,
+         *       либо `busy`, если лимит полон).
          *
          *     Повторный вызов в статусе `off`/`ending` — 200 без изменений и без события
          *     (идемпотентность).
@@ -1017,6 +1019,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/orders/{order_id}/route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Маршрут заказа
+         * @description Маршрут курьера заказа из dispatch (`GET /internal/routing/{courier_id}`):
+         *     геометрия GeoJSON LineString в порядке `[lon, lat]`, остановки (забор и
+         *     доставка всех заказов курьера), расстояние, длительность и флаг
+         *     `degraded` (OSRM недоступен — dispatch вернул прямые отрезки).
+         *
+         *     Карта в admin-web рисует эту геометрию вместо схематичной прямой; 404 —
+         *     штатный ответ «маршрута нет» (заказ без курьера или dispatch ещё не
+         *     строил маршрут), фронтенд в этом случае показывает резервную SVG-схему.
+         *
+         *     - 404 — заказ не найден, курьер не назначен или маршрут не построен;
+         *     - 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).
+         */
+        get: operations["order_route_v1_admin_orders__order_id__route_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/dashboard": {
         parameters: {
             query?: never;
@@ -1520,6 +1552,10 @@ export interface components {
          *     курьером, новых не приходит, и смена закроется сама (`off`), когда
          *     последний заказ доставлен/отменён/снят (репорт Макара). Счётчик
          *     active_orders показывает, сколько заказов осталось довезти.
+         *
+         *     ended_at — время обработки этого запроса shift/end. При `ending` смена
+         *     ещё не закрыта: фактическое закрытие произойдёт позже и отдельного
+         *     поля «время автозакрытия» в контракте пока нет.
          */
         EndShiftResponse: {
             /**
@@ -1560,6 +1596,23 @@ export interface components {
          * @enum {string}
          */
         Initiator: "client" | "courier" | "admin" | "partner" | "system";
+        /**
+         * LineStringGeometry
+         * @description Геометрия маршрута в формате GeoJSON: координаты [lon, lat].
+         */
+        LineStringGeometry: {
+            /**
+             * Type
+             * @default LineString
+             * @constant
+             */
+            type: "LineString";
+            /** Coordinates */
+            coordinates: [
+                number,
+                number
+            ][];
+        };
         /**
          * LoginRequest
          * @description Вход в систему.
@@ -1820,6 +1873,51 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /**
+         * OrderRouteResponse
+         * @description Маршрут курьера для карты заказа в admin-web.
+         *
+         *     order_id — запрошенный заказ; courier_id — его курьер (маршрут общий
+         *     на все заказы курьера, в stops — все его остановки). geometry —
+         *     GeoJSON LineString [lon, lat]; None — dispatch не вернул геометрию.
+         *     degraded=true — OSRM недоступен, dispatch построил прямые отрезки.
+         */
+        OrderRouteResponse: {
+            /**
+             * Order Id
+             * @example 15
+             */
+            order_id: number;
+            /**
+             * Courier Id
+             * @example 12
+             */
+            courier_id: number;
+            /**
+             * Distance Km
+             * @example 12.5
+             */
+            distance_km: number;
+            /**
+             * Duration Min
+             * @example 35
+             */
+            duration_min: number;
+            /**
+             * Degraded
+             * @default false
+             * @example false
+             */
+            degraded: boolean;
+            /** Stops */
+            stops: components["schemas"]["RouteStop"][];
+            geometry?: components["schemas"]["LineStringGeometry"] | null;
+            /**
+             * Built At
+             * @example 2026-12-07T12:00:00+00:00
+             */
+            built_at: string;
         };
         /**
          * OrderShortResponse
@@ -2664,6 +2762,50 @@ export interface components {
             reason: string;
         };
         /**
+         * RouteStop
+         * @description Остановка маршрута курьера (забор или доставка заказа).
+         *
+         *     stop_type — "pickup" | "dropoff"; seq — порядок в маршруте (с 1).
+         */
+        RouteStop: {
+            /**
+             * Order Id
+             * @example 1050
+             */
+            order_id: number;
+            /**
+             * Stop Type
+             * @example pickup
+             */
+            stop_type: string;
+            /**
+             * Address Text
+             * @example Невский пр., д. 28
+             */
+            address_text: string;
+            /**
+             * Lat
+             * @example 59.9355
+             */
+            lat: number;
+            /**
+             * Lon
+             * @example 30.3257
+             */
+            lon: number;
+            /**
+             * Seq
+             * @example 1
+             */
+            seq: number;
+            /**
+             * Degraded
+             * @default false
+             * @example false
+             */
+            degraded: boolean;
+        };
+        /**
          * ShiftStatus
          * @enum {string}
          */
@@ -2830,6 +2972,10 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
         };
         /**
          * WarehouseUpdateRequest
@@ -4766,6 +4912,51 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    order_route_v1_admin_orders__order_id__route_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderRouteResponse"];
+                };
+            };
+            /** @description Заказ, курьер или маршрут не найден */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Сервис маршрутов dispatch недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

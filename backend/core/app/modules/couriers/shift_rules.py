@@ -16,7 +16,7 @@ active_orders_exist не давал курьеру с непрерывным п�
 не меняется — свободных слотов у «заканчивающего» не бывает.
 
 Единая точка правила нужна потому, что shift_status меняют ДВА модуля:
-- couriers — shift/start (→ free) и shift/end (→ off/ending);
+- couriers — shift/start (→ free/busy по лимиту) и shift/end (→ off/ending);
 - orders — assign / release / статусы / отмена меняют счётчик активных
   заказов, и free↔busy пересчитывается той же транзакцией, а ending при
   обнулении счётчика переходит в off (модуль orders — единственный, кто

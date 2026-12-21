@@ -149,6 +149,38 @@ class TestStartShift:
         assert [e.payload["payload"]["shift_status"]
                 for e in _my_shift_events(seeded["profile_id"])] == ["free", "ending", "free"]
 
+    def test_start_from_ending_with_full_limit_returns_busy(self, client, seeded):
+        """Контракт start: при полном лимите ответ/БД — busy, а не free.
+        Сценарий ending → start с полным лимитом не должен показывать
+        курьеру «Свободен» (и будить dispatch как свободного кандидата)."""
+        maria = register(client, "Мария", "maria@example.com",
+                         "+79117770001", "client")
+        maria_uid = user_id_of(maria["access_token"])
+        _set_max_active(seeded["profile_id"], 1)
+        tok = bearer(seeded["courier"]["access_token"])
+        client.post("/v1/couriers/shift/start", headers=tok)
+
+        oid = seed_order(client_id=maria_uid, courier_id=None, status="created")
+        r = client.post(f"/internal/orders/{oid}/assign",
+                        json={"courier_id": seeded["profile_id"],
+                              "initiator": "system"})
+        assert r.status_code == 200, r.text
+        assert _courier_row(seeded["profile_id"]).shift_status == ShiftStatus.BUSY
+
+        r = client.post("/v1/couriers/shift/end", headers=tok)
+        assert r.status_code == 200
+        assert r.json()["shift_status"] == ShiftStatus.ENDING
+
+        r = client.post("/v1/couriers/shift/start", headers=tok)
+        assert r.status_code == 200, r.text
+        assert r.json()["shift_status"] == ShiftStatus.BUSY
+        assert _courier_row(seeded["profile_id"]).shift_status == ShiftStatus.BUSY
+
+        assert [e.payload["payload"]["shift_status"]
+                for e in _my_shift_events(seeded["profile_id"])] == [
+                    "free", "busy", "ending", "busy",
+                ]
+
     def test_client_role_403(self, client, seeded):
         client_tok = register(client, "Мария", "maria@example.com",
                               "+79117770001", "client")["access_token"]

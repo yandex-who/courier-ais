@@ -47,6 +47,7 @@ from common.outbox import write_event
 from app.db.models import Courier, Order, OutboxEvent
 from app.modules.couriers.repository import CourierRepository
 from app.modules.couriers.schemas import AvailableCourierResponse
+from app.modules.couriers.shift_rules import resolve_shift_status
 from app.modules.orders.repository import OrderRepository
 from app.modules.orders.service import AccessDeniedError, OrderNotFoundError
 
@@ -90,20 +91,15 @@ class CourierService:
     # Смены: shift_status в БД + courier.shift_changed одной транзакцией
     # ------------------------------------------------------------------
 
-    async def _set_shift(
-        self, courier_id: int, target: ShiftStatus
+    async def _apply_shift(
+        self, profile: Courier, target: ShiftStatus
     ) -> Courier:
-        """Смена статуса под блокировкой профиля (SELECT ... FOR UPDATE).
+        """Смена статуса уже заблокированного профиля (SELECT ... FOR UPDATE).
 
         Статус не изменился — ничего не пишем и не публикуем (идемпотентно).
         Изменился — UPDATE и courier.shift_changed уходят одним коммитом:
         событие не может уехать без изменения (и наоборот).
         """
-        profile = await self.couriers.get_profile_by_id_for_update(courier_id)
-        if profile is None:
-            # JWT с ролью courier есть, а профиля в core.couriers нет.
-            raise AccessDeniedError("Courier profile not found")
-
         if profile.shift_status != target:
             profile.shift_status = target
             write_event(
@@ -123,19 +119,32 @@ class CourierService:
             await self.session.commit()
         return profile
 
+    async def _lock_profile(self, courier_id: int) -> Courier:
+        """Профиль под FOR UPDATE или 403, если его нет."""
+        profile = await self.couriers.get_profile_by_id_for_update(courier_id)
+        if profile is None:
+            # JWT с ролью courier есть, а профиля в core.couriers нет.
+            raise AccessDeniedError("Courier profile not found")
+        return profile
+
     async def start_shift(self, courier_id: int) -> Courier:
-        """shift/start: курьер на смене и свободен (free).
+        """shift/start: курьер на смене — free, либо busy при полном лимите.
 
         free — «на смене, можно назначать»: после этого курьер появляется
         в /internal/couriers/available (пока не заполнит лимит). Работает
         и из ending (репорт Макара): передумал заканчивать — снова в
-        строю, следующие пересчёты вернут busy, если лимит полон. Если
-        курьер уже «Занят» (лимит полон после прошлого назначения), start
-        переводит его в free, а следующая мутация заказа пересчитает
-        обратно в busy — блокировать выход на смену из-за полного лимита
-        незачем.
+        строю. Если к моменту выхода лимит уже полон (активные заказы
+        остались от прошлой смены), статус сразу busy — тот же расчёт
+        resolve_shift_status, что и при мутациях заказа. Кандидатом
+        автоназначения курьер всё равно не станет: available отсекает
+        по active_orders >= max_active_orders.
         """
-        return await self._set_shift(courier_id, ShiftStatus.FREE)
+        profile = await self._lock_profile(courier_id)
+        active_orders = await self.orders.count_active_by_courier(courier_id)
+        target = resolve_shift_status(
+            ShiftStatus.FREE, active_orders, profile.max_active_orders
+        )
+        return await self._apply_shift(profile, target)
 
     async def end_shift(self, courier_id: int) -> Courier:
         """shift/end: закрыть смену — сразу (off) или «доездом» (ending).
@@ -147,14 +156,13 @@ class CourierService:
         автоназначение его больше не видит (кандидаты — только free/busy),
         и когда последний заказ закрыт (доставлен/отменён/отказ), пересчёт
         shift_rules.resolve_shift_status сам переведёт его в off.
-        shift/start из ending возвращает курьера в free.
+        shift/start из ending возвращает курьера в строй (free, либо busy
+        при полном лимите).
 
         Повторный вызов в итоговом статусе (off — уже закрыта, ending —
         уже заканчивает) — 200 без изменений и без события (идемпотентность).
         """
-        profile = await self.couriers.get_profile_by_id_for_update(courier_id)
-        if profile is None:
-            raise AccessDeniedError("Courier profile not found")
+        profile = await self._lock_profile(courier_id)
 
         # Счёт под блокировкой профиля: назначение /internal/orders/{id}/assign
         # берёт тот же лок в первую очередь — гонка «назначили между
@@ -168,7 +176,7 @@ class CourierService:
             if profile.shift_status == ShiftStatus.OFF or active_orders == 0
             else ShiftStatus.ENDING
         )
-        return await self._set_shift(courier_id, target)
+        return await self._apply_shift(profile, target)
 
     async def get_shift(self, courier_id: int) -> tuple[Courier, int]:
         """Текущая смена + счёт активных заказов (GET /v1/couriers/shift).
@@ -223,5 +231,3 @@ class CourierService:
             for p in profiles
             if counts.get(p.id, 0) < p.max_active_orders
         ]
-
-

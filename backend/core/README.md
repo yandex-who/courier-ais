@@ -118,7 +118,7 @@ dispatch (как у клиентских заказов); не геокодир�
 | `GET /v1/orders/{id}` | участники | карточка с ценой (вычисляется на лету) |
 | `PATCH /v1/orders/{id}` | client-владелец / admin | изменение до «Забран»; после — `409 order_not_editable` |
 | `POST /v1/orders/{id}/cancel` | client / admin | отмена с обязательной причиной; после «Забран» клиентом — `409` |
-| `POST /v1/couriers/shift/start` | courier | открыть смену: `shift_status` → `free` (в т.ч. из `ending` — передумал заканчивать), событие `courier.shift_changed`; в ответе счётчик active_orders/max_active_orders |
+| `POST /v1/couriers/shift/start` | courier | открыть смену: `shift_status` → `free` (или `busy`, если лимит активных заказов уже полон; в т.ч. из `ending` — передумал заканчивать), событие `courier.shift_changed`; в ответе счётчик active_orders/max_active_orders |
 | `POST /v1/couriers/shift/end` | courier | закрыть смену: без активных заказов → `off` сразу; с активными → `ending` «заканчивает смену» (200, репорт Макара): заказы остаются за курьером, новых не назначается, а когда последний закрыт (доставлен/отменён/отказ/снятие) — ядро само переведёт в `off` |
 | `GET /v1/couriers/shift` | courier | текущая смена (free/busy/ending/off) + счётчик активных заказов (экран переключателя смены) |
 | `GET /v1/couriers/orders` | courier | активные назначенные заказы (assigned/picked_up/in_transit) |
@@ -185,7 +185,8 @@ ORDER_SIZE_COEF_L=1.6
 только `free`/`busy`), и когда последний активный заказ закрыт (доставлен /
 отменён / отказ / снятие), пересчёт по лимиту сам переводит курьера в `off`
 — событием `courier.shift_changed`, как и любой переход. `shift/start` из
-`ending` возвращает в `free` (передумал). Миграция `0005_shift_status_ending`
+`ending` возвращает в строй (`free`, либо `busy` при полном лимите) (передумал).
+Миграция `0005_shift_status_ending`
 добавляет значение в enum Postgres.
 
 **Пересчёт free/busy по лимиту (задача 9 плана)**: «Свободен/Занят» —
