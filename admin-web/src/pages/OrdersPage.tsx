@@ -77,6 +77,14 @@ export function OrdersPage() {
     setSearchText(q);
   }, [q]);
 
+  // При возврате в окно панели (например, после создания заказа в мобильном
+  // приложении) перезапрашиваем список, чтобы новый заказ появился сразу.
+  useEffect(() => {
+    const onFocus = () => setReloadKey((k) => k + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;

@@ -1,3 +1,8 @@
+# API-ответы не кэшируем: иначе браузер может показывать устаревшие данные
+# (старые заказы/заявки) и не ходить в сеть после сброса БД.
+proxy_hide_header Cache-Control;
+add_header Cache-Control "no-store" always;
+
 proxy_set_header Host $host;
 proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

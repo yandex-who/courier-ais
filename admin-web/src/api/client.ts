@@ -239,6 +239,7 @@ export async function request<T>(
   try {
     res = await fetch(url, {
       method,
+      cache: "no-store",
       headers: {
         Accept: "application/json",
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -301,6 +302,7 @@ export async function requestBlob(
   try {
     res = await fetch(url, {
       method: "GET",
+      cache: "no-store",
       headers: {
         Accept: "text/csv, application/octet-stream",
         ...(access ? { Authorization: `Bearer ${access}` } : {}),
