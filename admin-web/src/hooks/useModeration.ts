@@ -19,6 +19,14 @@ function usePendingList<T>(
 
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
 
+  // Возвращаясь в окно из мобильного приложения/другой вкладки, подтягиваем
+  // свежие заявки: иначе список остаётся таким, каким был при открытии страницы.
+  useEffect(() => {
+    const onFocus = () => reload();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [reload]);
+
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
