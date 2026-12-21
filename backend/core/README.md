@@ -78,12 +78,16 @@
 | `GET /v1/partners/orders/{id}` / `GET /v1/partners/orders/external/{external_id}` | статус заказа (по id и по external_id — ручка поллинга внешней ИС); чужой — 404 |
 | `POST /v1/partners/orders/{id}/cancel` | отмена своего заказа до «Забран» с обязательной причиной; после — 409 `invalid_transition`; переход — статус-машина `transition(old, cancelled, Initiator.PARTNER)`; журнал + `order.status_changed` (со снимком `courier_user_id` назначенного курьера — notify шлёт ему уведомление) + пересчёт free/busy курьера — одной транзакцией |
 | `PUT /v1/partners/webhook` | обновить URL вебхука (только https); ответ — `PartnerWebhookUpdateResponse` (partner_id, name, status, webhook_url) |
-| `PUT /v1/partners/warehouse` | адрес склада по умолчанию (Address → JSONB `default_warehouse`) |
+| `PUT /v1/partners/warehouse` | адрес склада по умолчанию (`Address` → JSONB `default_warehouse`); сейчас хранится справочно и не подставляется в `pickup` автоматически |
 
-Ошибки контракта: 401 `invalid_api_key` (нет/неверен/не найден ключ);
-403 `partner_blocked`/`partner_rejected` (заблокированный ключ — 403,
-задача 14) и `partner_pending` (pending-партнёр пытается создать РАБОЧИЙ
-заказ — до approve админом); 429 `rate_limit_exceeded` — лимит
+Ошибки контракта: 401 `{"detail": "..."}` с `WWW-Authenticate: ApiKey`
+(`X-API-Key header is required` / неверный формат `pk_test_`/`pk_live_` /
+`Invalid API key`); 403 `{"detail": {"code": "partner_blocked"|"partner_rejected",
+"reason": "..."}}` (заблокированный/отклонённый партнёр) и `partner_pending`
+(`{"code", "message"}` — pending-партнёр пытается создать РАБОЧИЙ заказ до
+approve админом); 404/409 `{"detail": {"code", "message"}}`; 422 — валидация
+FastAPI списком либо `address_not_geocoded`; 503 — геокодер недоступен;
+429 `{"detail": {"code": "rate_limit_exceeded", "reason": "..."}}` — лимит
 `PARTNER_RATE_LIMIT` (по умолчанию 100) запросов в минуту на ВСЕ
 аутентифицированные ручки партнёра (заказы, статусы, настройки,
 перевыпуск), фиксированное окно в Redis (`PARTNER_REDIS_URL`, по
@@ -230,18 +234,35 @@ reconnect-цикл в `app/main.py` логирует, ждёт 5 с и пере�
 
 ```bash
 # из backend/core (рядом лежит backend/common)
-pytest                    # 431 тестов: identity + couriers + orders + admin + reports + partners + security + config
-python export_openapi.py  # регенерация docs/openapi/core.json (UTF-8, /internal скрыт)
-alembic upgrade head      # миграции 0001 (схема core) + 0002 (лимит 10) + 0003 (ключи партнёров) + 0004 (бэкфилл webhook_secret)
+pytest                    # тесты identity + couriers + orders + admin + reports + partners + security + config
+alembic upgrade head      # миграции 0001 (схема core) + 0002 (лимит 10) + 0003 (ключи партнёров)
+                          # + 0004 (бэкфилл webhook_secret) + 0005 (shift_status 'ending')
 ```
 
 OpenAPI-спецификация живёт в `docs/openapi/core.json` В КОРНЕ репозитория
-(рядом с `backend/` и `mobile/`) — оттуда типы для мобильного клиента
-генерирует `mobile/scripts/export_openapi.py`. `export_openapi.py` сервиса
-пишет именно туда (переопределение пути — env `CORE_OPENAPI_OUT`).
+(рядом с `backend/` и `mobile/`). Её выгружает скрипт `scripts/export_openapi.py`
+из корня репозитория:
 
-Env-переменные: обязательный `JWT_SECRET` (≥32 симв., fail-fast на старте);
-`DATABASE_URL`; `RABBITMQ_URL` (опционально — релей событий); тарифы выше;
+```bash
+# из корня репозитория
+PYTHONPATH=backend uv run python scripts/export_openapi.py
+
+# или из backend/core
+PYTHONPATH=.. uv run python ../../scripts/export_openapi.py
+```
+
+`/internal/*` в спецификацию не входит (`include_in_schema=False`) и наружу через
+Nginx недоступен (404). Из `docs/openapi/core.json` типы для мобильного клиента
+генерируются командой `npm run gen:api` в `mobile/`. Подробное руководство для
+внешних партнёров по API и вебхукам — в
+[docs/partner-integration.md](../../docs/partner-integration.md).
+
+Env-переменные (полный шаблон с комментариями — корневой
+[`.env.example`](../../.env.example)): обязательный `JWT_SECRET` (≥32 симв.,
+fail-fast на старте); `JWT_ALGORITHM` (HS256), `LOG_LEVEL` (INFO);
+`ACCESS_TTL_MINUTES`/`REFRESH_TTL_MINUTES` (15 / 43200 — TTL access/refresh);
+`PASSWORD_MIN_LENGTH` (8, не ниже OWASP-минимума); `DATABASE_URL`;
+`RABBITMQ_URL` (опционально — релей событий); тарифы выше;
 `PROBLEM_CREATED_MINUTES` (по умолчанию 15 — порог «Создан без курьера»);
 `REPORTS_MAX_PERIOD_DAYS` (по умолчанию 366 — потолок периода отчётов);
 `PARTNER_RATE_LIMIT`/`PARTNER_RATE_WINDOW_SECONDS` (100/60 — лимит запросов

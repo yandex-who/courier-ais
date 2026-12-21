@@ -5,8 +5,9 @@
 
 Файл пишется в docs/openapi/core.json В КОРНЕ репозитория (рядом с backend/
 и mobile/) — оттуда его читает генератор типов мобильного клиента
-(mobile/package.json, scripts/export_openapi.py). Раньше спецификация
+(mobile/package.json, `npm run gen:api`). Раньше спецификация
 жила в backend/core/core.json, и mobile не находил её (ревью, пункт 6).
+Также в корне есть скрипт scripts/export_openapi.py (запуск без cd в core).
 
 Переопределить путь можно переменной окружения CORE_OPENAPI_OUT:
     CORE_OPENAPI_OUT=/tmp/core.json python export_openapi.py
