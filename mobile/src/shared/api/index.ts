@@ -50,7 +50,7 @@ export const api = {
   courierOrders: () => request<Schemas["CourierOrdersListResponse"]>("GET", "/v1/couriers/orders"),
   // GET /v1/couriers/orders/{id}: 404 — заказ не существует или не назначен этому курьеру
   courierOrder: (id: number) => request<Schemas["CourierOrderResponse"]>("GET", `/v1/couriers/orders/${id}`),
-  // GET /v1/couriers/shift: текущее состояние смены (после перезахода в аккаунт не угадываем его)
+  // GET /v1/couriers/shift: текущее состояние смены (после перезапуска/перезахода не угадываем его)
   getShift: () => request<Schemas["ShiftStatusResponse"]>("GET", "/v1/couriers/shift"),
   startShift: () => request<Schemas["StartShiftResponse"]>("POST", "/v1/couriers/shift/start"),
   endShift: () => request<Schemas["EndShiftResponse"]>("POST", "/v1/couriers/shift/end"),

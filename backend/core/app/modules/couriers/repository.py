@@ -46,9 +46,11 @@ class CourierRepository:
 
         Для assign: проверка смены/лимита под блокировкой — защита от гонки
         «между /available и /assign курьер ушёл со смены / набрал лимит».
-        Для смен (shift/start|end): два параллельных запроса курьера не
-        разъезжаются. На SQLite (тесты) FOR UPDATE молча игнорируется —
-        целостность до последней инстанции держит Postgres.
+        Для смен (shift/start|end) и пересчёта после мутации заказа
+        (orders/partners._recalc_courier_shift): изменение shift_status и
+        счётчик активных заказов сериализуются на строке профиля. На SQLite
+        (тесты) FOR UPDATE молча игнорируется — целостность до последней
+        инстанции держит Postgres.
         """
         res = await self.session.execute(
             select(Courier).where(Courier.id == courier_id).with_for_update()
@@ -70,21 +72,24 @@ class CourierRepository:
         return res.scalar_one_or_none()
 
     async def list_on_shift(self) -> list[Courier]:
-        """Профили курьеров НА СМЕНЕ (shift_status != off), по возрастанию id.
+        """Профили курьеров-кандидатов автоназначения (free/busy), по id.
 
-        «busy» тоже на смене: фильтр по лимиту активных заказов накладывает
-        сервис-слой (данные об orders — у модуля orders). off — исключается
-        сразу: вне смены автоназначение курьера не рассматривает.
+        На смене и «в строю»: free и busy («busy» тоже кандидат — фильтр
+        по лимиту активных заказов накладывает сервис-слой, данные об
+        orders — у модуля orders). off и ending исключаются сразу:
+        оба статуса не получают новых заказов (ending — «заканчивает
+        смену», довозит активные заказы; прежний фильтр «не off» после
+        введения ending пропускал бы его в кандидаты — репорт Макара).
         """
         res = await self.session.execute(
             select(Courier)
-            .where(Courier.shift_status != ShiftStatus.OFF)
+            .where(Courier.shift_status.in_((ShiftStatus.FREE, ShiftStatus.BUSY)))
             .order_by(Courier.id)
         )
         return list(res.scalars().all())
 
     async def list_on_shift_active(self) -> list[Courier]:
-        """Профили курьеров на смене И с пользователем «Активна» (задача 10).
+        """Кандидаты автоназначения: free/busy И пользователь «Активна» (задача 10).
 
         JOIN core.users: заблокированный админом курьер (users.status != 'active')
         не кандидат в автоназначение, пока его не разблокируют — блокировка
@@ -97,7 +102,7 @@ class CourierRepository:
         res = await self.session.execute(
             select(Courier)
             .join(User, Courier.user_id == User.id)
-            .where(Courier.shift_status != ShiftStatus.OFF)
+            .where(Courier.shift_status.in_((ShiftStatus.FREE, ShiftStatus.BUSY)))
             .where(User.status == "active")
             .order_by(Courier.id)
         )

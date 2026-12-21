@@ -153,10 +153,16 @@ class Partner(Base):
 
     id: Mapped[int] = mapped_column(_PK_TYPE, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    api_key: Mapped[str] = mapped_column(String(64), nullable=False)  # hash в реале
+    # sha256-hex ключа X-API-Key (миграция 0003): сам ключ не хранится,
+    # показывается партнёру один раз. Уникальность хэша = уникальность ключа.
+    api_key: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     default_warehouse: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     webhook_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Секрет подписи исходящих вебхуков (HMAC-SHA256, шлёт notify):
+    # выдаётся вместе с ключом, показывается один раз. Плашки TEXT в
+    # отличие от api_key не подходит — notify должен читать значение.
+    webhook_secret: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

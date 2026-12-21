@@ -18,6 +18,7 @@ export type ShiftStatus = Schemas["ShiftStatus"];
 export const SHIFT_LABEL: Record<ShiftStatus, string> = {
   free: "Свободен",
   busy: "Занят",
+  ending: "Заканчивает смену",
   off: "Не на смене",
 };
 

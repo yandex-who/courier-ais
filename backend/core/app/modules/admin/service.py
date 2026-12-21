@@ -37,8 +37,10 @@ from datetime import datetime, timedelta, timezone
 from app.config import PROBLEM_CREATED_MINUTES
 from app.db.models import Courier, Order, Partner, StatusHistory, User
 from app.modules.admin.repository import AdminRepository
+from app.modules.admin.routing import DispatchRouting
 from app.modules.admin.schemas import (
     CourierModerationResponse,
+    OrderRouteResponse,
     PartnerModerationResponse,
 )
 from app.modules.couriers.positions import TrackingPositions
@@ -482,6 +484,7 @@ class AdminService:
             "orders_delivered": counts.get(OrderStatus.DELIVERED.value, 0),
             "couriers_free": shift_counts.get(ShiftStatus.FREE.value, 0),
             "couriers_busy": shift_counts.get(ShiftStatus.BUSY.value, 0),
+            "couriers_ending": shift_counts.get(ShiftStatus.ENDING.value, 0),
             "couriers_off": shift_counts.get(ShiftStatus.OFF.value, 0),
             "pending_moderation": pending,
             "problematic_orders": len(problematic),
@@ -530,3 +533,26 @@ class AdminService:
             raise AdminNotFoundError("Order not found")
         history = await self.orders.list_history(order_id)
         return order, history
+
+    async def order_route(
+        self, order_id: int, routing: DispatchRouting
+    ) -> OrderRouteResponse:
+        """Маршрут курьера заказа из dispatch — для карты в admin-web.
+
+        Заказ ищется в core (404, если его нет), затем у dispatch
+        запрашивается маршрут курьера (GET /internal/routing/{courier_id}).
+        404 также, если курьер не назначен или dispatch ещё не строил
+        маршрут (у ручки dispatch на это 404). Недоступность dispatch —
+        RoutingUnavailableError из клиента (API отдаёт 503).
+        """
+        order = await self.orders.get_by_id(order_id)
+        if order is None:
+            raise AdminNotFoundError("Order not found")
+        if order.courier_id is None:
+            raise AdminNotFoundError("Order has no assigned courier")
+
+        route = await routing.get_route(order.courier_id)
+        if route is None:
+            raise AdminNotFoundError("Order route not built yet")
+
+        return OrderRouteResponse(order_id=order.id, **route.model_dump())

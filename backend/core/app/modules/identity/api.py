@@ -24,7 +24,11 @@ from app.modules.identity.schemas import (
     RegisterRequest,
     TokenResponse,
 )
-from app.modules.identity.service import IdentityError, IdentityService
+from app.modules.identity.service import (
+    IdentityConflictError,
+    IdentityError,
+    IdentityService,
+)
 
 router = APIRouter(prefix="/v1/auth", tags=["identity"])
 
@@ -39,19 +43,30 @@ def _get_service(db: AsyncSession = Depends(get_db_session)) -> IdentityService:
     status_code=status.HTTP_201_CREATED,
     summary="Регистрация пользователя",
     description="Создаёт нового пользователя и выдаёт пару JWT токенов. "
-                "Email строго local@domain.tld, пароль — минимум 12 символов, "
+                "Email строго local@domain.tld, пароль — минимум 8 символов, "
                 "буквы и цифры. Клиент регистрируется сразу со `status='active'`; "
                 "курьер — со `status='pending'` («Ожидает подтверждения», план М1) "
                 "и профилем `core.couriers` (вне смены, лимит 10) одной "
                 "транзакцией. Курьер может войти и увидеть свой статус через "
                 "`/v1/auth/me`, но курьерские операции открываются только после "
-                "одобрения админом (`POST /v1/admin/couriers/{user_id}/approve`).",
+                "одобрения админом (`POST /v1/admin/couriers/{user_id}/approve`). "
+                "Повторная регистрация с занятым email или телефоном — 409.",
+    responses={
+        409: {
+            "description": "Email или телефон уже зарегистрированы",
+            "content": {"application/json": {
+                "example": {"detail": "Пользователь с таким email уже существует"},
+            }},
+        },
+    },
 )
 async def register(
     req: RegisterRequest, service: IdentityService = Depends(_get_service)
 ) -> TokenResponse:
     try:
         return await service.register(req)
+    except IdentityConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except IdentityError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
