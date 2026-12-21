@@ -6,6 +6,8 @@ WebSocket-эндпоинт предоставляет клиенту (заказ
 
 **Base URL:** `wss://<хост>/ws/orders/{order_id}/position`
 
+Для локального стенда: `ws://localhost:8088/ws/orders/{order_id}/position` (порт задаётся `HTTP_PORT` в корневом `.env`).
+
 ---
 
 ## Подключение
@@ -272,9 +274,9 @@ if __name__ == "__main__":
 ## Архитектурные заметки
 
 - **Hub** хранит подписчиков в памяти процесса tracking. При масштабировании (несколько инстансов tracking) используется Redis Pub/Sub для рассылки позиций между инстансами (реализовано в `listener.py` → `run_redis_listener`).
-- Позиции курьеров пишутся в Redis ключом `tracking:pos:{courier_id}` (TTL ~ 30 с) из отдельного ingest-эндпоинта (`POST /v1/tracking/position`).
+- Позиции курьеров пишутся в Redis ключом `tracking:pos:{courier_id}` с TTL 120 секунд публичными ручками приёма геопозиции `POST /v1/tracking/points` (одна точка) и `POST /v1/tracking/points/batch` (пакет до 1000 точек).
 - Проверка участника идёт через `core` (`GET /internal/orders/{id}/participant`) — значит, core должен быть доступен при коннекте.
-- Сообщения **не сохраняются** в истории — это real-time поток. История положений доступна через REST `GET /v1/tracking/orders/{order_id}/positions`.
+- WebSocket транслирует **real-time поток**: сообщения в сокет не сохраняются. Сами точки сохраняются в БД `tracking.track_points` (retention `TRACK_RETENTION_DAYS`, по умолчанию 90 дней), но публичного REST-эндпойнта для чтения истории треков пока нет — он в планах развития.
 
 ---
 

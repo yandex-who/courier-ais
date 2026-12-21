@@ -10,18 +10,26 @@ cp .env.example .env && docker compose up --build -d
 
 cd mobile
 npm install
+cp .env.example .env.local   # шаблон окружения приложения (в Git не попадает)
+# отредактируйте .env.local: живой бэкенд или Prism-мок
 npx expo start
 ```
 
-Адрес бэкенда задаётся в одном месте (конфиг приложения), он зависит от того, где запущено приложение:
+Адрес бэкенда задаётся переменными `EXPO_PUBLIC_API_HOST` и `EXPO_PUBLIC_USE_MOCK` в
+`mobile/.env.local` (полный шаблон с комментариями — [`mobile/.env.example`](.env.example)).
+В режиме живого бэкенда через Nginx (`EXPO_PUBLIC_USE_MOCK=false`) порт Nginx
+(`HTTP_PORT`, по умолчанию `8088`) указывается прямо в `EXPO_PUBLIC_API_HOST`:
 
-| Где запущено | Адрес API |
-|---|---|
-| Эмулятор Android | `http://10.0.2.2` |
-| Симулятор iOS | `http://localhost` |
-| Реальный телефон | `http://<IP компьютера в локальной сети>` (телефон и компьютер в одной Wi-Fi сети) |
+| Где запущено | `EXPO_PUBLIC_API_HOST` для живого бэкенда (`USE_MOCK=false`) | Адрес API |
+|---|---|---|
+| Эмулятор Android | `10.0.2.2:8088` | `http://10.0.2.2:8088` |
+| Симулятор iOS | `localhost:8088` | `http://localhost:8088` |
+| Реальный телефон | `<IP компьютера>:8088` (телефон и компьютер в одной Wi-Fi сети) | `http://<IP компьютера>:8088` |
 
-Готовое приложение собирается в APK/IPA и устанавливается на телефоны; адрес API тогда указывает на боевой сервер.
+Для мока Prism (`EXPO_PUBLIC_USE_MOCK=true`, порт `4010`) `EXPO_PUBLIC_API_HOST`
+указывается **без порта** — Prism добавляет `:4010` сам: `localhost`, `10.0.2.2`,
+`<IP компьютера>`. Готовое приложение собирается в APK/IPA и устанавливается на
+телефоны; адрес API тогда указывает на боевой сервер.
 
 ## Работа по контракту (Prism) и типы API
 
@@ -41,11 +49,13 @@ npm run mock
 npx expo start
 ```
 
-Режим и адрес задаются в `mobile/.env.local` (в Git не попадает):
+Режим и адрес задаются в `mobile/.env.local` (в Git не попадает; шаблон —
+[`mobile/.env.example`](.env.example)):
 
 ```
-EXPO_PUBLIC_USE_MOCK=true        # true — Prism (порт 4010), false — живой core через Nginx
-EXPO_PUBLIC_API_HOST=localhost   # 10.0.2.2 — эмулятор Android, IP компьютера — реальный телефон
+EXPO_PUBLIC_USE_MOCK=true        # true — Prism (порт 4010), false — живой бэкенд через Nginx
+EXPO_PUBLIC_API_HOST=localhost   # для мока — хост без порта: localhost, 10.0.2.2, IP компьютера
+# EXPO_PUBLIC_API_HOST=localhost:8088  # для живого бэкенда (USE_MOCK=false) порт обязателен
 ```
 
 После изменения `.env.local` перезапустите `npx expo start`.
@@ -55,7 +65,7 @@ EXPO_PUBLIC_API_HOST=localhost   # 10.0.2.2 — эмулятор Android, IP к�
 
 ## Карта и трек курьера (задача 9)
 
-Карта в карточках заказа клиента и курьера — Яндекс JS API в WebView. Ключ задаётся в `mobile/.env.local`:
+Карта в карточках заказа клиента и курьера — Яндекс JS API в WebView. Ключ задаётся в `mobile/.env.local` (или `.env`):
 
 ```
 EXPO_PUBLIC_YANDEX_MAPS_KEY=<ключ JavaScript API>

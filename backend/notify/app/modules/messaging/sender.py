@@ -68,10 +68,9 @@ async def deliver_one(
             contacts_cache[row.user_id] = found
 
     if found is None:
-        # Core пока не реализует GET /internal/users/{id}/contacts и отвечает 404.
-        # Для dev это не должно ломать e-mail: MailHog принимает любой адрес.
-        # Когда ручка появится, здесь будет реальный email; fallback останется
-        # только для пользователей без контактов.
+        # Core ответил 404 (пользователь не найден). Для dev это не должно
+        # ломать e-mail: MailHog принимает любой адрес. Для найденных
+        # пользователей core отдаёт реальный email (device_token пока null).
         found = Contacts(
             email=f"user-{row.user_id}@{config.NOTIFY_EMAIL_DOMAIN}",
             device_token=None,
