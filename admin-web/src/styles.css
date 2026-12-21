@@ -1,0 +1,882 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  background: #ffffff;
+  color: #000000;
+}
+
+a {
+  color: #000000;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  color: #555555;
+}
+
+.fullscreen-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+}
+
+/* ===== Логин ===== */
+
+.login-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+  background: #ffffff;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 420px;
+}
+
+.login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 28px;
+  text-align: center;
+}
+
+.login-brand-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background: #000000;
+  color: #ffffff;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.login-hint {
+  margin-top: 20px;
+  margin-bottom: 0;
+  font-size: 12px;
+}
+
+/* ===== Каркас ===== */
+
+.ant-layout {
+  background: #ffffff;
+}
+
+.ant-layout-sider {
+  background: #ffffff !important;
+  border-right: 1.5px solid #000000;
+}
+
+.ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+}
+
+.ant-layout-sider-trigger {
+  background: #f2f2f2 !important;
+  color: #000000 !important;
+  border-top: 1px solid #dddddd;
+}
+
+.sider-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 64px;
+  padding: 0 16px;
+  overflow: hidden;
+  color: #000000;
+  border-bottom: 1px solid #dddddd;
+  flex: 0 0 auto;
+}
+
+.sider-logo-mark {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #000000;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.sider-logo-text {
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: #000000;
+}
+
+.sider-logo-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: #777777;
+}
+
+.ant-menu-light {
+  border-inline-end: none !important;
+  background: #ffffff;
+}
+
+.ant-menu-light .ant-menu-item {
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.ant-menu-light .ant-menu-item-selected {
+  background: #000000 !important;
+  color: #ffffff !important;
+}
+
+.ant-menu-light .ant-menu-item-selected .anticon {
+  color: #ffffff !important;
+}
+
+.ant-menu-inline-collapsed .ant-menu-item {
+  padding-inline: calc(50% - 10px) !important;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  background: #ffffff !important;
+  border-bottom: 1.5px solid #000000;
+  box-shadow: none !important;
+}
+
+.app-header-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #555555;
+  white-space: nowrap;
+}
+
+.app-header-user {
+  min-width: 0;
+}
+
+.app-header-user .ant-avatar {
+  background: #f2f2f2;
+  color: #000000;
+  border: 1px solid #000000;
+}
+
+.app-header-user-text {
+  line-height: 1.25;
+  text-align: right;
+}
+
+.app-header-user-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #000000;
+}
+
+.app-header-user-email {
+  font-size: 11px;
+  color: #777777;
+}
+
+.app-content {
+  min-width: 0;
+  padding: 24px;
+  overflow-x: hidden;
+  background: #ffffff;
+}
+
+/* ===== Заголовки и страницы ===== */
+
+.page-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.page-title-row h3.ant-typography,
+.page-title-row .ant-typography h3 {
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.ant-typography-secondary,
+.ant-typography.ant-typography-secondary {
+  color: #555555;
+}
+
+.ant-typography code {
+  background: #f2f2f2;
+  border: 1px solid #dddddd;
+  color: #000000;
+  border-radius: 6px;
+}
+
+.muted {
+  color: #777777;
+  font-size: 12px;
+}
+
+/* ===== Карточки ===== */
+
+.ant-card {
+  border-radius: 16px !important;
+  border: 1.5px solid #000000 !important;
+  box-shadow: none !important;
+  background: #ffffff;
+}
+
+.ant-card .ant-card-head {
+  border-bottom: 1px solid #dddddd;
+  min-height: 52px;
+  padding: 0 20px;
+}
+
+.ant-card .ant-card-head-title {
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.ant-card .ant-card-body {
+  padding: 20px;
+}
+
+.stat-card .ant-card-body {
+  padding: 16px 18px;
+}
+
+.stat-card .ant-statistic-title {
+  min-height: 22px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #555555;
+}
+
+.stat-card .ant-statistic-content {
+  font-size: 26px;
+  font-weight: 700;
+  color: #000000;
+}
+
+/* ===== Кнопки ===== */
+
+.ant-btn {
+  border-radius: 12px !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+  height: 40px;
+  padding-inline: 16px;
+}
+
+.ant-btn-sm {
+  height: 30px !important;
+  padding-inline: 10px !important;
+  border-radius: 9px !important;
+  font-size: 12px;
+}
+
+.ant-btn-lg {
+  height: 48px !important;
+  border-radius: 12px !important;
+  font-size: 15px !important;
+}
+
+.ant-btn-default {
+  background: #f2f2f2;
+  border-color: #f2f2f2;
+  color: #000000;
+}
+
+.ant-btn-default:not(:disabled):not(.ant-btn-disabled):hover {
+  background: #e6e6e6;
+  border-color: #e6e6e6;
+  color: #000000;
+}
+
+.ant-btn-default:not(:disabled):not(.ant-btn-disabled):active {
+  background: #dcdcdc;
+  border-color: #dcdcdc;
+  color: #000000;
+}
+
+.ant-btn-primary {
+  background: #000000;
+  border-color: #000000;
+  color: #ffffff;
+}
+
+.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover {
+  background: #333333;
+  border-color: #333333;
+  color: #ffffff;
+}
+
+.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):active {
+  background: #222222;
+  border-color: #222222;
+  color: #ffffff;
+}
+
+/* Опасные действия в мобильном стиле: белая кнопка с чёрной рамкой. */
+.ant-btn-dangerous {
+  background: #ffffff !important;
+  border: 2px solid #000000 !important;
+  color: #000000 !important;
+}
+
+.ant-btn-dangerous:not(:disabled):not(.ant-btn-disabled):hover {
+  background: #f2f2f2 !important;
+  border-color: #000000 !important;
+  color: #000000 !important;
+}
+
+.ant-btn-dangerous:disabled,
+.ant-btn-dangerous.ant-btn-disabled {
+  background: #ffffff !important;
+  border-color: #cccccc !important;
+  color: #999999 !important;
+}
+
+.ant-btn-dangerous.ant-btn-primary {
+  background: #000000 !important;
+  border-color: #000000 !important;
+  color: #ffffff !important;
+}
+
+.ant-btn-link {
+  color: #000000;
+  height: auto;
+  padding-inline: 0;
+}
+
+.ant-btn-text {
+  color: #000000;
+}
+
+.ant-btn-text:not(:disabled):hover {
+  background: #f2f2f2 !important;
+  color: #000000 !important;
+}
+
+/* ===== Поля ввода ===== */
+
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-input-number,
+.ant-picker,
+.ant-select .ant-select-selector,
+.ant-input-textarea textarea {
+  border-radius: 8px !important;
+}
+
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-input-number,
+.ant-picker,
+.ant-select .ant-select-selector,
+.ant-input-textarea textarea.ant-input {
+  border: 1px solid #000000 !important;
+  background: #ffffff !important;
+  color: #000000 !important;
+  box-shadow: none !important;
+}
+
+.ant-input-affix-wrapper > input.ant-input {
+  border: none !important;
+}
+
+.ant-input::placeholder,
+.ant-input-affix-wrapper input::placeholder,
+.ant-input-textarea textarea::placeholder,
+.ant-select-selection-placeholder {
+  color: #777777 !important;
+}
+
+.ant-input:hover,
+.ant-input-affix-wrapper:hover,
+.ant-input-number:hover,
+.ant-picker:hover,
+.ant-select:hover .ant-select-selector {
+  border-color: #000000 !important;
+}
+
+.ant-input:focus,
+.ant-input-focused,
+.ant-input-affix-wrapper-focused,
+.ant-picker-focused,
+.ant-select-focused .ant-select-selector {
+  border-color: #000000 !important;
+  border-width: 2px !important;
+  box-shadow: none !important;
+}
+
+.ant-input-affix-wrapper .ant-input-prefix,
+.ant-input-affix-wrapper .ant-input-suffix {
+  color: #555555;
+}
+
+.ant-input-affix-wrapper > input.ant-input:focus {
+  border-width: 0 !important;
+}
+
+.ant-input-data-count {
+  color: #777777;
+  font-size: 11px;
+}
+
+.ant-form-item .ant-form-item-label > label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #555555;
+}
+
+.ant-form-item-explain-error {
+  color: #000000;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.ant-select-dropdown {
+  border-radius: 12px;
+  border: 1px solid #000000;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.ant-select-item-option-selected {
+  background: #000000 !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+
+.ant-select-item-option-active:not(.ant-select-item-option-selected) {
+  background: #f2f2f2 !important;
+}
+
+.ant-select-arrow,
+.ant-picker-suffix,
+.ant-picker-clear {
+  color: #000000 !important;
+}
+
+.ant-picker-dropdown {
+  border-radius: 12px;
+}
+
+/* ===== Таблицы ===== */
+
+.ant-table-wrapper {
+  color: #000000;
+}
+
+.ant-table {
+  background: #ffffff;
+  color: #000000;
+}
+
+.ant-table-container {
+  border-radius: 10px;
+}
+
+.ant-table-thead > tr > th {
+  background: #f2f2f2 !important;
+  color: #000000 !important;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid #000000 !important;
+  white-space: nowrap;
+}
+
+.ant-table-thead > tr > th::before {
+  display: none !important;
+}
+
+.ant-table-tbody > tr > td {
+  border-bottom: 1px solid #dddddd !important;
+  background: #ffffff;
+}
+
+.ant-table-tbody > tr.ant-table-row:hover > td {
+  background: #f7f7f7 !important;
+}
+
+.ant-table-tbody > tr.ant-table-row-selected > td,
+.map-row-selected > td {
+  background: #f2f2f2 !important;
+  border-left: 3px solid #000000;
+}
+
+.ant-table-tbody > tr.ant-table-placeholder > td {
+  border-bottom: none !important;
+}
+
+.ant-table-cell-fix-right,
+.ant-table-cell-fix-left {
+  background: #ffffff;
+}
+
+.ant-table-thead .ant-table-cell-fix-right,
+.ant-table-thead .ant-table-cell-fix-left {
+  background: #f2f2f2 !important;
+}
+
+.ant-table-pagination.ant-pagination {
+  margin-top: 16px;
+}
+
+.ant-pagination .ant-pagination-item,
+.ant-pagination .ant-pagination-prev .ant-pagination-item-link,
+.ant-pagination .ant-pagination-next .ant-pagination-item-link {
+  border-radius: 8px;
+  border: 1px solid #dddddd;
+  background: #ffffff;
+}
+
+.ant-pagination .ant-pagination-item a {
+  color: #000000;
+}
+
+.ant-pagination .ant-pagination-item-active {
+  border-color: #000000;
+  background: #000000;
+}
+
+.ant-pagination .ant-pagination-item-active a {
+  color: #ffffff;
+}
+
+.ant-table-column-sorter {
+  color: #777777;
+}
+
+/* ===== Теги / статусы ===== */
+
+.ant-tag {
+  border-radius: 999px;
+  border: 1px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  padding: 0 10px;
+  margin-inline-end: 0;
+}
+
+.ant-tag.mono-tag {
+  display: inline-block;
+  border-radius: 999px;
+  border: 1px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.ant-tag.mono-tag--solid {
+  background: #000000;
+  border-color: #000000;
+  color: #ffffff;
+}
+
+.ant-tag.mono-tag--muted {
+  background: #f2f2f2;
+  border-color: #dddddd;
+  color: #555555;
+}
+
+/* ===== Уведомления / алерты ===== */
+
+.ant-alert {
+  border-radius: 12px !important;
+  border: 1px solid #000000 !important;
+  background: #f2f2f2 !important;
+  color: #000000;
+}
+
+.ant-alert .ant-alert-icon {
+  color: #000000 !important;
+}
+
+.ant-alert .ant-alert-message {
+  color: #000000;
+  font-weight: 700;
+}
+
+.ant-alert .ant-alert-description {
+  color: #555555;
+}
+
+.ant-alert-error {
+  background: #ffffff !important;
+  border: 2px solid #000000 !important;
+}
+
+.ant-alert-warning {
+  background: #f2f2f2 !important;
+  border: 1px solid #000000 !important;
+}
+
+.ant-alert-info {
+  background: #ffffff !important;
+  border: 1px solid #dddddd !important;
+}
+
+.ant-alert-info .ant-alert-message {
+  font-weight: 600;
+}
+
+.ant-message .ant-message-notice-content {
+  border-radius: 12px;
+  border: 1px solid #000000;
+  background: #ffffff;
+  color: #000000;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.ant-message .ant-message-custom-content {
+  color: #000000 !important;
+}
+
+.ant-message .ant-message-custom-content .anticon {
+  color: #000000 !important;
+}
+
+/* ===== Модалки ===== */
+
+.ant-modal .ant-modal-content {
+  border-radius: 16px;
+  border: 1.5px solid #000000;
+  padding: 22px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+}
+
+.ant-modal .ant-modal-header {
+  margin-bottom: 14px;
+  background: transparent;
+}
+
+.ant-modal .ant-modal-title {
+  font-weight: 700;
+  font-size: 17px;
+}
+
+.ant-modal .ant-modal-footer {
+  margin-top: 20px;
+}
+
+.ant-modal .ant-modal-close {
+  color: #000000;
+  border-radius: 8px;
+}
+
+.ant-modal .ant-modal-close:hover {
+  background: #f2f2f2;
+  color: #000000;
+}
+
+.ant-modal-mask {
+  background: rgba(0, 0, 0, 0.5) !important;
+}
+
+/* ===== Разное ===== */
+
+.stat-card .ant-statistic-content {
+  font-variant-numeric: tabular-nums;
+}
+
+.bar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.bar-row:last-child {
+  margin-bottom: 0;
+}
+
+.bar-label {
+  flex: 0 0 150px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #000000;
+}
+
+.bar-progress {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bar-value {
+  flex: 0 0 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.ant-progress .ant-progress-inner {
+  background: #ffffff;
+  border: 1px solid #dddddd;
+}
+
+.ant-progress .ant-progress-bg {
+  background: #000000 !important;
+}
+
+.route-mini-map {
+  background: #f2f2f2;
+  border: 1px solid #000000;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.map-canvas {
+  width: 100%;
+  height: 480px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #000000;
+  background: #f2f2f2;
+}
+
+.yandex-map-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.map-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.order-status-alert {
+  margin-bottom: 16px;
+}
+
+/* Descriptions в чёрно-белом стиле */
+.ant-descriptions .ant-descriptions-item-label {
+  color: #555555 !important;
+  font-weight: 600;
+}
+
+.ant-descriptions-bordered .ant-descriptions-view {
+  border-color: #000000 !important;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.ant-descriptions-bordered .ant-descriptions-item-label,
+.ant-descriptions-bordered .ant-descriptions-item-content {
+  border-color: #dddddd !important;
+  background: #ffffff;
+}
+
+.ant-descriptions-bordered .ant-descriptions-item-label {
+  background: #f2f2f2 !important;
+}
+
+/* Timeline */
+.ant-timeline .ant-timeline-item-tail {
+  border-inline-start-color: #dddddd;
+}
+
+.ant-timeline .ant-timeline-item-head {
+  border-color: #000000;
+}
+
+/* Списки */
+.ant-list .ant-list-item {
+  border-block-end-color: #dddddd;
+}
+
+.ant-list .ant-list-item-meta-title {
+  color: #000000;
+}
+
+/* Пустые состояния */
+.ant-empty-description {
+  color: #777777;
+}
+
+/* Спиннер */
+.ant-spin-dot-item {
+  background-color: #000000 !important;
+}
+
+/* Выделение текста */
+::selection {
+  background: #000000;
+  color: #ffffff;
+}
+
+@media (max-width: 767px) {
+  .app-content {
+    padding: 16px 12px;
+  }
+
+  .app-header {
+    padding: 0 12px;
+  }
+
+  .app-header-user-text,
+  .app-header-title {
+    display: none;
+  }
+
+  .bar-label {
+    flex-basis: 110px;
+  }
+}

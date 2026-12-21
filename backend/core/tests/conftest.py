@@ -36,6 +36,8 @@ for _stale in (_TMP_DB,):
     if os.path.exists(_stale):
         os.remove(_stale)
 os.environ.setdefault("JWT_SECRET", "test-secret-0123456789abcdef0123456789abcdef")
+os.environ.setdefault("DISPATCH_URL", "http://localhost:8000")
+os.environ.setdefault("TRACKING_URL", "http://localhost:8000")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
 
 import pytest  # noqa: E402

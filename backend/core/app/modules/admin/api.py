@@ -17,6 +17,7 @@ app/dependencies.py): без токена — 401, не админу — 403. З
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -36,6 +37,7 @@ from app.modules.admin.schemas import (
     DashboardResponse,
     OrderHistoryItem,
     OrderHistoryResponse,
+    OrderRouteResponse,
     PartnerModerationResponse,
     PendingCourierResponse,
     PendingCouriersListResponse,
@@ -49,6 +51,11 @@ from app.modules.admin.schemas import (
     ReassignResponse,
     UnblockUserRequest,
     UnblockUserResponse,
+)
+from app.modules.admin.routing import (
+    DispatchRouting,
+    RoutingUnavailableError,
+    get_routing,
 )
 from app.modules.admin.service import (
     AdminConflictError,
@@ -591,6 +598,49 @@ async def order_history(
 
 
 # =====================================================================
+# Маршрут заказа (геометрия из dispatch)
+# =====================================================================
+
+@router.get(
+    "/orders/{order_id}/route",
+    response_model=OrderRouteResponse,
+    summary="Маршрут заказа",
+    description="""
+Маршрут курьера заказа из dispatch (`GET /internal/routing/{courier_id}`):
+геометрия GeoJSON LineString в порядке `[lon, lat]`, остановки (забор и
+доставка всех заказов курьера), расстояние, длительность и флаг
+`degraded` (OSRM недоступен — dispatch вернул прямые отрезки).
+
+Карта в admin-web рисует эту геометрию вместо схематичной прямой; 404 —
+штатный ответ «маршрута нет» (заказ без курьера или dispatch ещё не
+строил маршрут), фронтенд в этом случае показывает резервную SVG-схему.
+
+- 404 — заказ не найден, курьер не назначен или маршрут не построен;
+- 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).
+""",
+    responses={
+        404: {"description": "Заказ, курьер или маршрут не найден"},
+        503: {"description": "Сервис маршрутов dispatch недоступен"},
+    },
+)
+async def order_route(
+    order_id: int,
+    admin: tuple[int, str] = Depends(get_current_admin),
+    service: AdminService = Depends(_get_service),
+    routing: DispatchRouting = Depends(get_routing),
+) -> OrderRouteResponse:
+    try:
+        return await service.order_route(order_id, routing)
+    except AdminNotFoundError as e:
+        raise _not_found(str(e))
+    except RoutingUnavailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Routing service is unavailable",
+        )
+
+
+# =====================================================================
 # Дашборд (задача 13)
 # =====================================================================
 
@@ -657,3 +707,7 @@ def _admin_item(order) -> AdminOrderListItem:
         price_rub=calc.price_rub,
         created_at=order.created_at,
     )
+
+
+# Логгер для модуля
+log = logging.getLogger(__name__)
