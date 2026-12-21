@@ -605,7 +605,8 @@ async def order_history(
 
 - `orders_active` — created+assigned+picked_up+in_transit;
 - `orders_in_transit` / `orders_delivered` — по статусу;
-- `couriers_free/busy/off` — по shift_status профилей;
+- `couriers_free/busy/ending/off` — по shift_status профилей (`ending` —
+  «заканчивает смену»: довозит активные заказы, новых не получает);
 - `pending_moderation` — заявки курьеров (без профиля) + заявки партнёров;
 - `problematic_orders` — тот же расчёт, что у `/orders/problematic`;
 - `avg_delivery_minutes` — среднее «создание → Доставлен» по всем
@@ -625,6 +626,7 @@ async def dashboard(
         orders_delivered=data["orders_delivered"],
         couriers_free=data["couriers_free"],
         couriers_busy=data["couriers_busy"],
+        couriers_ending=data["couriers_ending"],
         couriers_off=data["couriers_off"],
         pending_moderation=data["pending_moderation"],
         problematic_orders=data["problematic_orders"],

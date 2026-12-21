@@ -505,6 +505,11 @@ class PartnerService:
         хуже дублирования 20 строк; правило одно — resolve_shift_status).
         Вызывается в ТОЙ ЖЕ транзакции, что и отмена; событие
         courier.shift_changed — только при реальном изменении.
+
+        После введения ending (репорт Макара) отмена здесь может закрыть
+        курьеру смену: если курьер «заканчивает» и это был его последний
+        активный заказ, resolve_shift_status вернёт off — событие уйдёт
+        той же транзакцией, как и у отмены через orders.
         """
         from common.event_models import CourierShiftChanged
         from app.modules.couriers.shift_rules import resolve_shift_status

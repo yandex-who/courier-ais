@@ -19,8 +19,10 @@ Nginx на /internal/* снаружи отвечает 404.
         }
     ]
 
-Требования: courier_id — core.couriers.id; только курьеры на смене
-(shift_status != "off") со свободным лимитом (active_orders <
+Требования: courier_id — core.couriers.id; только курьеры-кандидаты
+автоназначения (shift_status в free/busy — ending и off новых заказов
+не получают: «заканчивающий смену» довозит активные, но в очередь
+назначений не возвращается) со свободным лимитом (active_orders <
 max_active_orders) и с пользователем в статусе «Активна»; active_orders —
 число заказов курьера в статусах assigned / picked_up / in_transit.
 degraded (задача 10): True — нет свежих координат из tracking (нет точки /
@@ -54,12 +56,13 @@ async def couriers_available(
     db: AsyncSession = Depends(get_db_session),
     positions: TrackingPositions = Depends(get_positions),
 ) -> list[AvailableCourierResponse]:
-    """Кандидаты автоназначения: на смене, «Активна», не превысившие лимит.
+    """Кандидаты автоназначения: free/busy, «Активна», не превысившие лимит.
 
     Вызывается без JWT: consumers dispatch ходят внутри docker-сети.
     Курьеры, которые выходят на смену через POST /v1/couriers/shift/start,
-    появляются здесь автоматически; ушедшие со смены (off), работающие
-    на пределе лимита и заблокированные админом — исключаются.
+    появляются здесь автоматически; ушедшие со смены (off), заканчивающие
+    (ending — репорт Макара: довозят активные заказы, новых не получают),
+    работающие на пределе лимита и заблокированные админом — исключаются.
 
     Свежесть координата проверяется у tracking (positions.py): tracking
     недоступен → курьеры возвращаются с degraded=true (не 500) — dispatch

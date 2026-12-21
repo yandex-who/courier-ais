@@ -18,12 +18,13 @@ from tests.admin.conftest import (
 
 @pytest.fixture()
 def board(client):
-    """Набор для дашборда: 4 курьера (free/busy/off/заблокированный),
+    """Набор для дашборда: 5 курьеров (free/busy/ending/off/заблокированный),
     заявка курьера, партнёр-заявка, заказы во всех статусах + is_test."""
     admin = register(client, "Админ", "admin@example.com", "+79117770002", "admin")
     client_user = register(client, "Мария", "maria@example.com", "+79117770001", "client")
     courier_free = register(client, "Иван", "ivan@example.com", "+79117770003", "courier")
     courier_busy = register(client, "Пётр", "petr@example.com", "+79117770004", "courier")
+    courier_ending = register(client, "Лиза", "liza@example.com", "+79117770008", "courier")
     courier_off = register(client, "Сид", "sid@example.com", "+79117770005", "courier")
     courier_blocked = register(client, "Гриша", "grisha@example.com", "+79117770006", "courier")
     pending_courier = register(client, "Олег", "oleg@example.com", "+79117770007", "courier")
@@ -31,6 +32,7 @@ def board(client):
     client_uid = user_id_of(client_user["access_token"])
     free_profile = seed_courier_profile(user_id_of(courier_free["access_token"]), shift="free")
     busy_profile = seed_courier_profile(user_id_of(courier_busy["access_token"]), shift="busy")
+    ending_profile = seed_courier_profile(user_id_of(courier_ending["access_token"]), shift="ending")
     seed_courier_profile(user_id_of(courier_off["access_token"]), shift="off")
     blocked_profile = seed_courier_profile(user_id_of(courier_blocked["access_token"]), shift="free")
     # Гриша заблокирован админом: свободным на дашборде быть не должен.
@@ -70,6 +72,7 @@ def board(client):
     return {
         "admin": admin, "client": client_user,
         "free_profile": free_profile, "busy_profile": busy_profile,
+        "ending_profile": ending_profile,
         "blocked_profile": blocked_profile, "pending_courier": pending_courier,
         "orders": [o_created, o_assigned, o_picked, o_transit, o_delivered, o_cancelled],
         "o_created": o_created, "o_assigned": o_assigned,
@@ -91,9 +94,10 @@ class TestDashboard:
         assert body["orders_active"] == 4
         assert body["orders_in_transit"] == 1
         assert body["orders_delivered"] == 1
-        # free/busy/off — только «Активные»: заблокированный Гриша не считается.
+        # free/busy/ending/off — только «Активные»: заблокированный Гриша не считается.
         assert body["couriers_free"] == 1
         assert body["couriers_busy"] == 1
+        assert body["couriers_ending"] == 1
         assert body["couriers_off"] == 1
         # Заявка курьера (Олег, 'pending') + партнёр в pending.
         assert body["pending_moderation"] == 2

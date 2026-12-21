@@ -49,7 +49,7 @@ from app.modules.couriers.schemas import (
     StartShiftResponse,
     UpdateOrderStatusRequest,
 )
-from app.modules.couriers.service import CourierService, ShiftConflictError
+from app.modules.couriers.service import CourierService
 from app.modules.orders.service import (
     AccessDeniedError,
     OrderNotFoundError,
@@ -163,10 +163,10 @@ def _courier_card(order: Order) -> CourierOrderResponse:
     "/shift",
     response_model=ShiftStatusResponse,
     summary="Текущая смена курьера",
-    description="""Статус смены (free/busy/off) и счётчик активных заказов —
-для экрана переключателя смены (восстановление состояния после старта
-приложения без повторного «щелчка» сменой). Требуется Bearer JWT роли COURIER
-и одобренная заявка курьера.
+    description="""Статус смены (free/busy/ending/off) и счётчик активных
+заказов — для экрана переключателя смены (восстановление состояния после
+старта приложения без повторного «щелчка» сменой). Требуется Bearer JWT
+роли COURIER и одобренная заявка курьера.
 
 **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,
 профиля нет или заявка не одобрена (users.status != 'active').
@@ -206,7 +206,8 @@ async def get_shift(
     description="""Курьер выходит на смену: `shift_status` в БД меняется на
 `free`, публикуется `courier.shift_changed` (той же транзакцией). После этого
 курьер виден в `/internal/couriers/available` для автоназначения, пока не
-заполнит лимит активных заказов. Повторный вызов в статусе `free` — 200 без
+заполнит лимит активных заказов. Работает и из `ending` (передумал заканчивать
+смену) — курьер снова кандидат. Повторный вызов в статусе `free` — 200 без
 изменений и без события (идемпотентно). Если курьер вышел на смену с полным
 лимитом — ответ вернёт `busy`-статус пересчитанный по счётчику активных
 заказов (мобильный экран показывает счётчик из этого же ответа).
@@ -248,21 +249,25 @@ async def start_shift(
     "/shift/end",
     response_model=EndShiftResponse,
     summary="Закрыть смену",
-    description="""Курьер уходит со смены: `shift_status` в БД меняется на
-`off`, публикуется `courier.shift_changed` (той же транзакцией).
-Автоназначение перестаёт предлагать этому курьеру новые заказы
-(`/internal/couriers/available` его не возвращает).
+    description="""Курьер закрывает смену — сразу или «доездом» (репорт
+Макара: прежний 409 не выпускал курьера с непрерывным потоком заказов —
+dispatch продолжал назначать, пока статус не `off`).
 
-**Со сменой нельзя уйти с активными заказами** (`assigned` / `picked_up` /
-`in_transit`): 409 `active_orders_exist` — сначала довезти заказы (или
-отказаться до забора, либо администратор переназначает), затем закрыть
-смену. Кнопку в приложении при активных заказах блокируют и так — контракт
-защищает инвариант независимо от клиента. Повторный вызов в статусе `off`
-— 200 без изменений и без события (идемпотентность).
+- **Активных заказов нет** (`assigned` / `picked_up` / `in_transit`) —
+  `shift_status` → `off`, публикуется `courier.shift_changed` (той же
+  транзакцией), автоназначение перестаёт предлагать курьеру новые заказы.
+- **Активные заказы есть** — `shift_status` → `ending` («заканчивает
+  смену»), тоже 200: активные заказы остаются за курьером, а новые больше
+  не назначаются (`/internal/couriers/available` отдаёт только `free`/`busy`).
+  Когда последний активный заказ закрыт (доставлен / отменён / отказ /
+  снятие), ядро само переводит курьера в `off` — повторно нажимать ничего
+  не нужно. Передумал — `shift/start` из `ending` возвращает в `free`.
+
+Повторный вызов в статусе `off`/`ending` — 200 без изменений и без события
+(идемпотентность).
 
 **Коды HTTP:** `401` — токен не передан/невалиден, `403` — роль не COURIER,
-профиля нет или заявка не одобрена (users.status != 'active'), `409` —
-у курьера есть активные заказы.
+профиля нет или заявка не одобрена (users.status != 'active').
 """,
     responses={
         401: {
@@ -271,28 +276,13 @@ async def start_shift(
                 "example": {"detail": "JWT token is required"}}},
         },
         403: _COURIER_403,
-        409: {
-            "description": "У курьера есть активные заказы — смену закрывать "
-                           "нельзя, статус смены не меняется",
-            "content": {
-                "application/json": {
-                    "example": {
-                        "code": "active_orders_exist",
-                        "current_status": "busy",
-                        "reason": "Courier has 2 active orders; deliver, refuse "
-                                  "or reassign them before ending the shift",
-                        "active_orders": 2,
-                    }
-                }
-            },
-        },
     },
 )
 async def end_shift(
     courier=Depends(get_current_courier),
     db: AsyncSession = Depends(get_db_session),
 ) -> EndShiftResponse:
-    """off — вне смены: с активными заказами смену закрыть нельзя (409)."""
+    """off сразу, ending — с активными заказами (смена закроется сама)."""
     _, courier_id = courier
     service = CourierService(db)
     try:
@@ -300,8 +290,6 @@ async def end_shift(
         active_orders = await service.orders.count_active_by_courier(profile.id)
     except AccessDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
-    except ShiftConflictError as e:
-        return _shift_conflict(e)
     return EndShiftResponse(
         courier_id=profile.id,
         shift_status=profile.shift_status,
@@ -419,26 +407,6 @@ def _conflict(e: StatusConflictError) -> JSONResponse:
             if hasattr(e.current_status, "value")
             else e.current_status,
             "reason": e.reason,
-        },
-    )
-
-
-def _shift_conflict(e: ShiftConflictError) -> JSONResponse:
-    """409 при закрытии смены: {code, current_status, reason, active_orders}.
-
-    current_status — текущий статус смены (free/busy), а не заказа: конфликт
-    в том, что смена ещё в работе. Формат тела — контракт 409-х ядра,
-    активные заказы считаем в active_orders (репорт Паши: приложение
-    показывает счётчик на экране смены)."""
-    return JSONResponse(
-        status_code=status.HTTP_409_CONFLICT,
-        content={
-            "code": e.code,
-            "current_status": e.current_status.value
-            if hasattr(e.current_status, "value")
-            else e.current_status,
-            "reason": str(e),
-            "active_orders": e.active_orders,
         },
     )
 

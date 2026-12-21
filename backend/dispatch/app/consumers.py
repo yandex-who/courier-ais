@@ -50,7 +50,13 @@ def build_consumer(connection, session_factory, processed_event_model, *, workfl
     @consumer.on(COURIER_SHIFT_CHANGED)
     async def on_shift_changed(env, session) -> None:
         event = env.parse()
-        if event.shift_status != ShiftStatus.OFF:
-            sweeper.request("курьер вышел на смену")
+        # Обход очереди по смене имеет смысл только для free/busy: ядро
+        # ставит их при выходе на смену и при освобождении слота лимита.
+        # ending («заканчивает смену», репорт Макара) и off новых заказов
+        # не получают — будить очередь незачем (кандидатами они не станут,
+        # а ending→off ядро закрывает само). Прежнее условие «не off»
+        # будило бы очередь и для ending.
+        if event.shift_status in (ShiftStatus.FREE, ShiftStatus.BUSY):
+            sweeper.request("курьер на смене и доступен для назначений")
 
     return consumer
