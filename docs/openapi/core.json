@@ -2754,6 +2754,60 @@
         }
       }
     },
+    "/v1/admin/orders/{order_id}/route": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Маршрут заказа",
+        "description": "Маршрут курьера заказа из dispatch (`GET /internal/routing/{courier_id}`):\nгеометрия GeoJSON LineString в порядке `[lon, lat]`, остановки (забор и\nдоставка всех заказов курьера), расстояние, длительность и флаг\n`degraded` (OSRM недоступен — dispatch вернул прямые отрезки).\n\nКарта в admin-web рисует эту геометрию вместо схематичной прямой; 404 —\nштатный ответ «маршрута нет» (заказ без курьера или dispatch ещё не\nстроил маршрут), фронтенд в этом случае показывает резервную SVG-схему.\n\n- 404 — заказ не найден, курьер не назначен или маршрут не построен;\n- 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).",
+        "operationId": "order_route_v1_admin_orders__order_id__route_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderRouteResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Заказ, курьер или маршрут не найден"
+          },
+          "503": {
+            "description": "Сервис маршрутов dispatch недоступен"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/dashboard": {
       "get": {
         "tags": [
@@ -3664,6 +3718,39 @@
         ],
         "title": "Initiator"
       },
+      "LineStringGeometry": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "LineString",
+            "title": "Type",
+            "default": "LineString"
+          },
+          "coordinates": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "type": "array",
+            "title": "Coordinates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "coordinates"
+        ],
+        "title": "LineStringGeometry",
+        "description": "Геометрия маршрута в формате GeoJSON: координаты [lon, lat]."
+      },
       "LoginRequest": {
         "properties": {
           "email": {
@@ -4151,6 +4238,81 @@
         ],
         "title": "OrderResponse",
         "description": "Полная карточка заказа. price_rub вычисляется на лету (не хранится)."
+      },
+      "OrderRouteResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id",
+            "examples": [
+              15
+            ]
+          },
+          "courier_id": {
+            "type": "integer",
+            "title": "Courier Id",
+            "examples": [
+              12
+            ]
+          },
+          "distance_km": {
+            "type": "number",
+            "title": "Distance Km",
+            "examples": [
+              12.5
+            ]
+          },
+          "duration_min": {
+            "type": "integer",
+            "title": "Duration Min",
+            "examples": [
+              35
+            ]
+          },
+          "degraded": {
+            "type": "boolean",
+            "title": "Degraded",
+            "default": false,
+            "examples": [
+              false
+            ]
+          },
+          "stops": {
+            "items": {
+              "$ref": "#/components/schemas/RouteStop"
+            },
+            "type": "array",
+            "title": "Stops"
+          },
+          "geometry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LineStringGeometry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "built_at": {
+            "type": "string",
+            "title": "Built At",
+            "examples": [
+              "2026-12-07T12:00:00+00:00"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "courier_id",
+          "distance_km",
+          "duration_min",
+          "stops",
+          "built_at"
+        ],
+        "title": "OrderRouteResponse",
+        "description": "Маршрут курьера для карты заказа в admin-web.\n\norder_id — запрошенный заказ; courier_id — его курьер (маршрут общий\nна все заказы курьера, в stops — все его остановки). geometry —\nGeoJSON LineString [lon, lat]; None — dispatch не вернул геометрию.\ndegraded=true — OSRM недоступен, dispatch построил прямые отрезки."
       },
       "OrderShortResponse": {
         "properties": {
@@ -5553,6 +5715,76 @@
         ],
         "title": "RejectPartnerRequest",
         "description": "Отклонение заявки партнёра: причина обязательна."
+      },
+      "RouteStop": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id",
+            "examples": [
+              1050
+            ]
+          },
+          "stop_type": {
+            "type": "string",
+            "title": "Stop Type",
+            "examples": [
+              "pickup"
+            ]
+          },
+          "address_text": {
+            "type": "string",
+            "title": "Address Text",
+            "examples": [
+              "Невский пр., д. 28"
+            ]
+          },
+          "lat": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Lat",
+            "examples": [
+              59.9355
+            ]
+          },
+          "lon": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Lon",
+            "examples": [
+              30.3257
+            ]
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Seq",
+            "examples": [
+              1
+            ]
+          },
+          "degraded": {
+            "type": "boolean",
+            "title": "Degraded",
+            "default": false,
+            "examples": [
+              false
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "stop_type",
+          "address_text",
+          "lat",
+          "lon",
+          "seq"
+        ],
+        "title": "RouteStop",
+        "description": "Остановка маршрута курьера (забор или доставка заказа).\n\nstop_type — \"pickup\" | \"dropoff\"; seq — порядок в маршруте (с 1)."
       },
       "ShiftStatus": {
         "type": "string",

@@ -12,7 +12,7 @@ ID — int. Локальных enum-копий нет: OrderStatus/Initiator —
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -241,6 +241,59 @@ class OrderHistoryResponse(BaseModel):
     order_id: int = Field(..., examples=[15])
     items: list[OrderHistoryItem]
     total: int = Field(0, examples=[3])
+
+
+# =====================================================================
+# Маршрут заказа (геометрия из dispatch)
+# =====================================================================
+
+class RouteStop(BaseModel):
+    """Остановка маршрута курьера (забор или доставка заказа).
+
+    stop_type — "pickup" | "dropoff"; seq — порядок в маршруте (с 1).
+    """
+    order_id: int = Field(..., examples=[1050])
+    stop_type: str = Field(..., examples=["pickup"])
+    address_text: str = Field(..., examples=["Невский пр., д. 28"])
+    lat: float = Field(..., ge=-90, le=90, examples=[59.9355])
+    lon: float = Field(..., ge=-180, le=180, examples=[30.3257])
+    seq: int = Field(..., ge=1, examples=[1])
+    degraded: bool = Field(False, examples=[False])
+
+
+class LineStringGeometry(BaseModel):
+    """Геометрия маршрута в формате GeoJSON: координаты [lon, lat]."""
+    type: Literal["LineString"] = "LineString"
+    coordinates: list[tuple[float, float]]
+
+
+class CourierRoute(BaseModel):
+    """Маршрут курьера из dispatch (контракт GET /internal/routing/{courier_id})."""
+    courier_id: int = Field(..., examples=[12])
+    distance_km: float = Field(..., examples=[12.5])
+    duration_min: int = Field(..., examples=[35])
+    degraded: bool = Field(False, examples=[False])
+    stops: list[RouteStop]
+    geometry: Optional[LineStringGeometry] = None
+    built_at: str = Field(..., examples=["2026-12-07T12:00:00+00:00"])
+
+
+class OrderRouteResponse(BaseModel):
+    """Маршрут курьера для карты заказа в admin-web.
+
+    order_id — запрошенный заказ; courier_id — его курьер (маршрут общий
+    на все заказы курьера, в stops — все его остановки). geometry —
+    GeoJSON LineString [lon, lat]; None — dispatch не вернул геометрию.
+    degraded=true — OSRM недоступен, dispatch построил прямые отрезки.
+    """
+    order_id: int = Field(..., examples=[15])
+    courier_id: int = Field(..., examples=[12])
+    distance_km: float = Field(..., examples=[12.5])
+    duration_min: int = Field(..., examples=[35])
+    degraded: bool = Field(False, examples=[False])
+    stops: list[RouteStop]
+    geometry: Optional[LineStringGeometry] = None
+    built_at: str = Field(..., examples=["2026-12-07T12:00:00+00:00"])
 
 
 # =====================================================================
