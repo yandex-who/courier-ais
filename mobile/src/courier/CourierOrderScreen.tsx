@@ -6,9 +6,13 @@ import { api, Schemas } from "../shared/api";
 import { ApiError } from "../shared/api/client";
 import BigButton from "../shared/components/BigButton";
 import InfoRow from "../shared/components/InfoRow";
+import OrderMap from "../shared/components/OrderMap";
 import ReasonModal from "../shared/components/ReasonModal";
 import { FINAL_STATUSES, NEXT_STATUS, STATUS_LABEL } from "../shared/domain";
+import { routeSummary } from "../shared/route";
 import { colors } from "../shared/theme";
+import { useOrderPosition } from "../shared/tracking/useOrderPosition";
+import { useOrderRoute } from "../shared/tracking/useOrderRoute";
 
 type Props = NativeStackScreenProps<RootStackParamList, "CourierOrder">;
 type Order = Schemas["CourierOrderResponse"];
@@ -47,6 +51,15 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const finished = !!order && FINAL_STATUSES.includes(order.status);
+  // Маршрут из dispatch (общий на заказы курьера) и своя позиция для маркера K
+  const { route: orderRoute, error: routeError } = useOrderRoute(
+    id,
+    !!order,
+    `${order?.status ?? ""}`,
+  );
+  const { position } = useOrderPosition(id, !!order && !finished);
 
   // Ошибка действия: 409 — заказ изменился, обновляем карточку и «успех» не показываем
   const fail = async (e: unknown, fallback: string) => {
@@ -115,8 +128,6 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
   }
   if (!order) return <ActivityIndicator color={colors.text} style={{ marginTop: 40 }} />;
 
-  const finished = FINAL_STATUSES.includes(order.status);
-
   return (
     <ScrollView contentContainerStyle={s.container}>
       <Text style={s.title}>Заказ №{order.id}</Text>
@@ -129,6 +140,15 @@ export default function CourierOrderScreen({ route, navigation }: Props) {
         kind="secondary"
         onPress={() => void call(order.recipient_phone)}
       />
+
+      <OrderMap
+        pickup={{ lat: order.pickup_lat, lon: order.pickup_lon }}
+        dropoff={{ lat: order.lat, lon: order.lon }}
+        courier={position}
+        route={orderRoute}
+      />
+      {orderRoute ? <Text style={s.route}>{routeSummary(orderRoute)}</Text> : null}
+      {routeError ? <Text style={s.note}>{routeError}</Text> : null}
 
       {actionError ? <Text style={s.error}>{actionError}</Text> : null}
 
@@ -168,4 +188,6 @@ const s = StyleSheet.create({
   title: { fontSize: 22, fontWeight: "700" },
   error: { color: colors.text, fontSize: 16, fontWeight: "700" },
   done: { fontSize: 16, color: colors.textMuted },
+  route: { color: colors.text, fontSize: 13, fontWeight: "600" },
+  note: { color: colors.textMuted, fontSize: 13 },
 });

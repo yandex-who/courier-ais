@@ -29,6 +29,8 @@ export const api = {
   orders: (page = 1, pageSize = 100) =>
     request<Schemas["OrderListResponse"]>("GET", "/v1/orders", { query: { page, page_size: pageSize } }),
   order: (id: number) => request<Schemas["OrderResponse"]>("GET", `/v1/orders/${id}`),
+  // GET /v1/orders/{id}/route: маршрут курьера по заказу (участники: клиент, курьер, админ)
+  orderRoute: (id: number) => request<Schemas["OrderRouteResponse"]>("GET", `/v1/orders/${id}/route`),
   // POST /v1/orders/quote: предпросмотр стоимости и времени (422 — адрес не найден, 503 — геокодер недоступен)
   quote: (body: Schemas["QuoteRequest"]) => request<Schemas["OrderQuoteResponse"]>("POST", "/v1/orders/quote", { body }),
   createOrder: (body: Schemas["CreateOrderRequest"]) =>
