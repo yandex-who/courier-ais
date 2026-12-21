@@ -243,7 +243,8 @@ export interface paths {
          *     - Статус не ограничивает чтение: карточка доступна и до забора, и в пути,
          *       и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам
          *       перестаёт быть видимым);
-         *     - lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).
+         *     - lat/lon в ответе — координаты dropoff (куда везти), pickup_lat/pickup_lon —
+         *       координаты pickup (откуда забрать) — для карты в мобилке.
          *
          *     **Коды HTTP:**
          *     - `401 Unauthorized` — токен не передан, недействителен или отозван
@@ -444,6 +445,38 @@ export interface paths {
          *     comment=причина) пишутся одной транзакцией.
          */
         post: operations["cancel_order_v1_orders__order_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orders/{order_id}/route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Маршрут курьера по заказу
+         * @description Маршрут курьера, назначенного на заказ (геометрия OSRM из dispatch,
+         *     `GET /internal/routing/{courier_id}`): GeoJSON LineString в порядке
+         *     `[lon, lat]`, остановки, расстояние, длительность и флаг `degraded`
+         *     (OSRM недоступен — dispatch вернул прямые отрезки).
+         *
+         *     Доступно участникам заказа: клиенту-владельцу, назначенному курьеру и
+         *     администратору. Карта в мобильном приложении рисует эту геометрию вместо
+         *     схематичной прямой. Маршрут общий на все активные заказы курьера
+         *     (в `stops` — все его остановки).
+         *
+         *     - 404 — заказа нет / он не ваш, курьер не назначен или маршрут ещё не
+         *       построен (dispatch ответил 404);
+         *     - 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).
+         */
+        get: operations["order_route_v1_orders__order_id__route_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1422,6 +1455,16 @@ export interface components {
              * @example Лиговский пр., д. 50
              */
             pickup_text: string;
+            /**
+             * Pickup Lat
+             * @example 59.92
+             */
+            pickup_lat: number;
+            /**
+             * Pickup Lon
+             * @example 30.36
+             */
+            pickup_lon: number;
             /**
              * Dropoff Text
              * @example Невский пр., д. 28
@@ -3972,6 +4015,58 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    order_route_v1_orders__order_id__route_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderRouteResponse"];
+                };
+            };
+            /** @description Токен не передан, невалиден или истёк */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Заказ не найден, курьер не назначен или маршрут не построен */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Сервис маршрутов dispatch недоступен */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

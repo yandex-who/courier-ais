@@ -30,6 +30,7 @@
     "web": "expo start --web",
     "gen:api": "npx --yes openapi-typescript@7 ../docs/openapi/core.json -o src/shared/api/schema.ts",
     "gen:notify": "npx --yes openapi-typescript@7 ../docs/openapi/notify.json -o src/shared/api/notify-schema.ts",
+    "gen:tracking": "npx --yes openapi-typescript@7 ../docs/openapi/tracking.json -o src/shared/api/tracking-schema.ts",
     "mock": "npx --yes @stoplight/prism-cli@5 mock ../docs/openapi/core.json -p 4010 -h 0.0.0.0",
     "typecheck": "tsc --noEmit"
   },

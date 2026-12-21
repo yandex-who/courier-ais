@@ -9,6 +9,7 @@ import OrdersListView from "../shared/components/OrdersListView";
 import { FINAL_STATUSES, Row, SHIFT_LABEL, ShiftStatus, toRow } from "../shared/domain";
 import { useHeader } from "../shared/useHeader";
 import { colors } from "../shared/theme";
+import { useCourierTracking } from "./useCourierTracking";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Orders">;
 
@@ -44,7 +45,6 @@ export default function CourierOrdersScreen({ navigation }: Props) {
       void refreshShift();
     }, [refreshShift]),
   );
-
   const onLoaded = useCallback((rows: Row[]) => {
     setActive(rows.filter((r) => !FINAL_STATUSES.includes(r.status)).length);
   }, []);
@@ -73,6 +73,13 @@ export default function CourierOrdersScreen({ navigation }: Props) {
     }
   };
 
+  // Геопозиция отправляется, пока курьер на смене и приложение открыто: без свежей точки
+  // dispatch не может назначить заказ (проверено на реальном core). НЭ5 ограничивает
+  // показ трека клиенту, а не передачу точки курьером.
+  // Хук вызываем безусловно, до early return загрузки (правила хуков React).
+  const onShift = shift !== null && shift !== "off";
+  const tracking = useCourierTracking(onShift);
+
   if (shift === null) {
     return (
       <View style={s.hint}>
@@ -88,14 +95,22 @@ export default function CourierOrdersScreen({ navigation }: Props) {
     );
   }
 
-  const onShift = shift !== "off";
   const isEnding = shift === "ending";
+  const trackingText =
+    tracking.permission === "denied"
+      ? "Трекинг: нет доступа к геопозиции"
+      : tracking.permission === "unknown"
+        ? "Трекинг: запрос доступа к геопозиции…"
+        : tracking.pending > 0
+          ? `Трекинг активен · ждут отправки: ${tracking.pending}`
+          : "Трекинг активен";
 
   return (
     <View style={s.root}>
       <View style={s.shift}>
         <Text style={s.status}>{SHIFT_LABEL[shift]}</Text>
         {onShift && active !== null ? <Text style={s.count}>Активных заказов: {active}</Text> : null}
+        {onShift ? <Text style={s.tracking}>{trackingText}</Text> : null}
         {error ? <Text style={s.error}>{error}</Text> : null}
         {isEnding && active ? (
           <Text style={s.hintSmall}>Новых заказов не будет. Смена закроется сама, когда довезёте активные заказы</Text>
@@ -124,6 +139,7 @@ const s = StyleSheet.create({
   shift: { padding: 16, gap: 8, borderBottomWidth: 1, borderColor: colors.line },
   status: { fontSize: 22, fontWeight: "700" },
   count: { fontSize: 16, color: colors.textMuted },
+  tracking: { fontSize: 13, color: colors.textFaint },
   error: { color: colors.text, fontWeight: "700" },
   hintSmall: { color: colors.textMuted },
   hint: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },

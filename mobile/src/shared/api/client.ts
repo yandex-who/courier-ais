@@ -31,6 +31,11 @@ export function getRefreshToken(): string | null {
   return tokens?.refresh ?? null;
 }
 
+/** Access-токен текущей сессии: нужен там, где запрос идёт мимо request (WebSocket-трекинг). */
+export function getAccessToken(): string | null {
+  return tokens?.access ?? null;
+}
+
 export function setAuthHooks(next: AuthHooks) {
   hooks = next;
 }

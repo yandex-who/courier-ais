@@ -4,9 +4,11 @@
 import { getRefreshToken, request } from "./client";
 import type { components } from "./schema";
 import type { components as notifyComponents } from "./notify-schema";
+import type { components as trackingComponents } from "./tracking-schema";
 
 export type Schemas = components["schemas"];
 export type NotifySchemas = notifyComponents["schemas"];
+export type TrackingSchemas = trackingComponents["schemas"];
 
 export const api = {
   // --- identity (Макар, /v1/auth/*) ---
@@ -27,6 +29,8 @@ export const api = {
   orders: (page = 1, pageSize = 100) =>
     request<Schemas["OrderListResponse"]>("GET", "/v1/orders", { query: { page, page_size: pageSize } }),
   order: (id: number) => request<Schemas["OrderResponse"]>("GET", `/v1/orders/${id}`),
+  // GET /v1/orders/{id}/route: маршрут курьера по заказу (участники: клиент, курьер, админ)
+  orderRoute: (id: number) => request<Schemas["OrderRouteResponse"]>("GET", `/v1/orders/${id}/route`),
   // POST /v1/orders/quote: предпросмотр стоимости и времени (422 — адрес не найден, 503 — геокодер недоступен)
   quote: (body: Schemas["QuoteRequest"]) => request<Schemas["OrderQuoteResponse"]>("POST", "/v1/orders/quote", { body }),
   createOrder: (body: Schemas["CreateOrderRequest"]) =>
@@ -48,7 +52,7 @@ export const api = {
   courierOrders: () => request<Schemas["CourierOrdersListResponse"]>("GET", "/v1/couriers/orders"),
   // GET /v1/couriers/orders/{id}: 404 — заказ не существует или не назначен этому курьеру
   courierOrder: (id: number) => request<Schemas["CourierOrderResponse"]>("GET", `/v1/couriers/orders/${id}`),
-  // GET /v1/couriers/shift: текущее состояние смены (после перезапуска не угадываем его)
+  // GET /v1/couriers/shift: текущее состояние смены (после перезапуска/перезахода не угадываем его)
   getShift: () => request<Schemas["ShiftStatusResponse"]>("GET", "/v1/couriers/shift"),
   startShift: () => request<Schemas["StartShiftResponse"]>("POST", "/v1/couriers/shift/start"),
   endShift: () => request<Schemas["EndShiftResponse"]>("POST", "/v1/couriers/shift/end"),
@@ -56,4 +60,9 @@ export const api = {
     request<Schemas["CourierOrderResponse"]>("POST", `/v1/couriers/orders/${id}/status`, { body: { target_status } }),
   refuseOrder: (id: number, reason: string) =>
     request<Schemas["CourierOrderResponse"]>("POST", `/v1/couriers/orders/${id}/refuse`, { body: { reason } }),
+
+  // --- tracking (геопозиция курьера, через Nginx: /v1/tracking) ---
+  // Пакет до 1000 точек; дубли по (courier_id, recorded_at) отбрасывает сервер
+  trackingBatch: (points: TrackingSchemas["TrackPointPublicIn"][]) =>
+    request<TrackingSchemas["TrackPointBatchResult"]>("POST", "/v1/tracking/points/batch", { body: { points } }),
 };

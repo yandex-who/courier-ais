@@ -483,7 +483,7 @@
           "couriers"
         ],
         "summary": "Карточка заказа (только для назначенного курьера)",
-        "description": "Возвращает карточку заказа только если он назначен текущему курьеру.\nТребуется Bearer JWT с ролью COURIER.\n\n**Правила доступа:**\n- Курьер видит только заказы, назначенные его профилю. Профиль берётся из\n  claim `courier_id` JWT (ревью: STUB_COURIER_ID → TokenData.courier_id),\n  для старых токенов — из БД по `couriers.user_id`;\n- Статус не ограничивает чтение: карточка доступна и до забора, и в пути,\n  и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам\n  перестаёт быть видимым);\n- lat/lon в ответе — координаты dropoff (куда везти, для навигации в мобилке).\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, недействителен или отозван\n- `403 Forbidden` — роль токена не COURIER, у курьера нет профиля в\n`core.couriers`, либо заявка ещё не одобрена (users.status != 'active')\n- `404 Not Found` — заказ не существует или не назначен курьеру\n(существование чужих заказов не раскрываем)",
+        "description": "Возвращает карточку заказа только если он назначен текущему курьеру.\nТребуется Bearer JWT с ролью COURIER.\n\n**Правила доступа:**\n- Курьер видит только заказы, назначенные его профилю. Профиль берётся из\n  claim `courier_id` JWT (ревью: STUB_COURIER_ID → TokenData.courier_id),\n  для старых токенов — из БД по `couriers.user_id`;\n- Статус не ограничивает чтение: карточка доступна и до забора, и в пути,\n  и после доставки (при отказе/снятии `courier_id` обнуляется и заказ сам\n  перестаёт быть видимым);\n- lat/lon в ответе — координаты dropoff (куда везти), pickup_lat/pickup_lon —\n  координаты pickup (откуда забрать) — для карты в мобилке.\n\n**Коды HTTP:**\n- `401 Unauthorized` — токен не передан, недействителен или отозван\n- `403 Forbidden` — роль токена не COURIER, у курьера нет профиля в\n`core.couriers`, либо заявка ещё не одобрена (users.status != 'active')\n- `404 Not Found` — заказ не существует или не назначен курьеру\n(существование чужих заказов не раскрываем)",
         "operationId": "get_courier_order_v1_couriers_orders__order_id__get",
         "security": [
           {
@@ -1225,6 +1225,63 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{order_id}/route": {
+      "get": {
+        "tags": [
+          "orders"
+        ],
+        "summary": "Маршрут курьера по заказу",
+        "description": "Маршрут курьера, назначенного на заказ (геометрия OSRM из dispatch,\n`GET /internal/routing/{courier_id}`): GeoJSON LineString в порядке\n`[lon, lat]`, остановки, расстояние, длительность и флаг `degraded`\n(OSRM недоступен — dispatch вернул прямые отрезки).\n\nДоступно участникам заказа: клиенту-владельцу, назначенному курьеру и\nадминистратору. Карта в мобильном приложении рисует эту геометрию вместо\nсхематичной прямой. Маршрут общий на все активные заказы курьера\n(в `stops` — все его остановки).\n\n- 404 — заказа нет / он не ваш, курьер не назначен или маршрут ещё не\n  построен (dispatch ответил 404);\n- 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).",
+        "operationId": "order_route_v1_orders__order_id__route_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderRouteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Токен не передан, невалиден или истёк"
+          },
+          "404": {
+            "description": "Заказ не найден, курьер не назначен или маршрут не построен"
+          },
+          "503": {
+            "description": "Сервис маршрутов dispatch недоступен"
           },
           "422": {
             "description": "Validation Error",
@@ -3439,6 +3496,20 @@
               "Лиговский пр., д. 50"
             ]
           },
+          "pickup_lat": {
+            "type": "number",
+            "title": "Pickup Lat",
+            "examples": [
+              59.92
+            ]
+          },
+          "pickup_lon": {
+            "type": "number",
+            "title": "Pickup Lon",
+            "examples": [
+              30.36
+            ]
+          },
           "dropoff_text": {
             "type": "string",
             "title": "Dropoff Text",
@@ -3468,6 +3539,8 @@
           "recipient_name",
           "recipient_phone",
           "pickup_text",
+          "pickup_lat",
+          "pickup_lon",
           "dropoff_text",
           "lat",
           "lon"

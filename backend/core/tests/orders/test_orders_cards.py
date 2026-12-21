@@ -234,6 +234,7 @@ class TestCourierOrdersEndpoint:
         body = r.json()
         assert body["recipient_name"] == "Анна Петрова"
         assert body["pickup_text"] == "Лиговский пр., д. 50"
+        assert body["pickup_lat"] == 59.92 and body["pickup_lon"] == 30.36
         assert body["lat"] == 59.9355 and body["lon"] == 30.3257
 
     def test_delivered_card_still_readable(self, client, seeded):

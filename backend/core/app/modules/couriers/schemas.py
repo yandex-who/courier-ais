@@ -95,6 +95,8 @@ class CourierOrderResponse(BaseModel):
     recipient_name: str = Field(..., examples=["Иван Иванов"])
     recipient_phone: str = Field(..., examples=["+79111234567"])
     pickup_text: str = Field(..., examples=["Лиговский пр., д. 50"])
+    pickup_lat: float = Field(..., examples=[59.92])
+    pickup_lon: float = Field(..., examples=[30.36])
     dropoff_text: str = Field(..., examples=["Невский пр., д. 28"])
     lat: float = Field(..., examples=[59.94])
     lon: float = Field(..., examples=[30.33])

@@ -7,8 +7,12 @@ import { api, Schemas } from "../api";
 import { ApiError } from "../api/client";
 import BigButton from "../components/BigButton";
 import InfoRow from "../components/InfoRow";
+import OrderMap from "../components/OrderMap";
 import ReasonModal from "../components/ReasonModal";
-import { CHANGEABLE_STATUSES, fmtDate, fmtRub, STATUS_LABEL } from "../domain";
+import { CHANGEABLE_STATUSES, FINAL_STATUSES, fmtDate, fmtRub, STATUS_LABEL } from "../domain";
+import { routeSummary } from "../route";
+import { useOrderPosition } from "../tracking/useOrderPosition";
+import { useOrderRoute } from "../tracking/useOrderRoute";
 import { colors } from "../theme";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Order">;
@@ -33,6 +37,29 @@ export default function OrderScreen({ navigation, route }: Props) {
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Трек курьера по WebSocket: подключаемся, пока заказ не завершён; на «Доставлен»/«Отменён»
+  // хук закрывает соединение (и сервер тоже присылает 1000)
+  const trackEnabled = !!order && !FINAL_STATUSES.includes(order.status);
+  const { position, status: trackStatus } = useOrderPosition(id, trackEnabled);
+  // Маршрут перезапрашиваем при смене курьера/статуса: dispatch пересчитывает его на событиях заказа
+  const { route: orderRoute, error: routeError } = useOrderRoute(
+    id,
+    !!order,
+    `${order?.courier_id ?? ""}:${order?.status ?? ""}`,
+  );
+  const trackText =
+    trackStatus === "live"
+      ? `Курьер на карте · обновлено ${position ? new Date(position.recordedAt).toLocaleTimeString("ru-RU") : ""}`
+      : trackStatus === "connecting"
+        ? "Ищем курьера…"
+        : trackStatus === "waiting"
+          ? "Курьер ещё не прислал позицию"
+          : trackStatus === "unavailable"
+            ? "Трек временно недоступен, переподключаемся…"
+            : trackStatus === "unauthorized"
+              ? "Нет доступа к треку: войдите снова"
+              : null;
 
   // Возвращает true, если карточку удалось обновить. Если она уже показана, ошибка сети экран не затирает.
   const load = useCallback(async (): Promise<boolean> => {
@@ -108,6 +135,11 @@ export default function OrderScreen({ navigation, route }: Props) {
         {order.expected_at ? <InfoRow label="Ожидаемое время доставки" value={fmtDate(order.expected_at)} /> : null}
         <InfoRow label="Создан" value={fmtDate(order.created_at)} />
 
+        <OrderMap pickup={order.pickup} dropoff={order.dropoff} courier={position} route={orderRoute} />
+        {orderRoute ? <Text style={s.route}>{routeSummary(orderRoute)}</Text> : null}
+        {routeError ? <Text style={s.track}>{routeError}</Text> : null}
+        {trackText ? <Text style={s.track}>{trackText}</Text> : null}
+
         {actionError ? <Text style={s.error}>{actionError}</Text> : null}
         {canChange ? (
           <View style={s.actions}>
@@ -146,4 +178,6 @@ const s = StyleSheet.create({
   title: { fontSize: 20, fontWeight: "700" },
   actions: { gap: 12, marginTop: 8 },
   error: { color: colors.text, fontWeight: "600" },
+  track: { color: colors.textMuted, fontSize: 13 },
+  route: { color: colors.text, fontSize: 13, fontWeight: "600" },
 });
