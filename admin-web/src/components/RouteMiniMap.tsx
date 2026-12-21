@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import type { OrderRouteResponse } from "../api/types";
+import { routeGeometryPoints } from "../utils/route";
 
 export type MapPointKind = "pickup" | "dropoff" | "courier";
 export type MapPoint = {
@@ -12,6 +14,8 @@ type RouteMiniMapProps = {
   pickup?: { lat?: number; lon?: number; text?: string } | null;
   dropoff?: { lat?: number; lon?: number; text?: string } | null;
   courier?: { lat: number; lon: number; recorded_at?: string } | null;
+  /** Маршрут из dispatch: если есть геометрия — рисуется реальная линия дорог. */
+  route?: OrderRouteResponse | null;
   height?: number;
   onPointClick?: (point: MapPoint) => void;
 };
@@ -46,9 +50,12 @@ export function RouteMiniMap({
   pickup,
   dropoff,
   courier,
+  route,
   height = 240,
   onPointClick,
 }: RouteMiniMapProps) {
+  const geometry = useMemo(() => routeGeometryPoints(route), [route]);
+
   const points = useMemo<MapPoint[]>(() => {
     const list: MapPoint[] = [];
     if (
@@ -94,14 +101,22 @@ export function RouteMiniMap({
     return list;
   }, [pickup, dropoff, courier]);
 
-  const projected = useMemo(() => {
-    if (!points.length) return [];
+  const layout = useMemo(() => {
+    const allPoints = [
+      ...geometry.map((p) => ({ lat: p.lat, lon: p.lon })),
+      ...points.map((p) => ({ lat: p.lat, lon: p.lon })),
+    ];
+    if (!allPoints.length) {
+      return {
+        projected: [] as Array<{ point: MapPoint; px: number; py: number }>,
+        geometryPath: "",
+      };
+    }
     const meanLatRad =
-      (points.reduce((sum, p) => sum + p.lat, 0) / points.length) *
+      (allPoints.reduce((sum, p) => sum + p.lat, 0) / allPoints.length) *
       (Math.PI / 180);
     const cosLat = Math.max(Math.cos(meanLatRad), 0.2);
-    const raw = points.map((p) => ({
-      point: p,
+    const raw = allPoints.map((p) => ({
       x: p.lon * cosLat,
       y: -p.lat,
     }));
@@ -118,13 +133,30 @@ export function RouteMiniMap({
     const scale = Math.min(innerW / spanX, innerH / spanY);
     const midX = (minX + maxX) / 2;
     const midY = (minY + maxY) / 2;
-    return raw.map((r) => ({
-      point: r.point,
+    const project = (r: { x: number; y: number }) => ({
       px: VIEW_W / 2 + (r.x - midX) * scale,
       py: VIEW_H / 2 + (r.y - midY) * scale,
-    }));
-  }, [points]);
+    });
 
+    const geometryPath = raw
+      .slice(0, geometry.length)
+      .map((r, index) => {
+        const { px, py } = project(r);
+        return `${index === 0 ? "M" : "L"}${px.toFixed(1)} ${py.toFixed(1)}`;
+      })
+      .join(" ");
+
+    const pointRaws = raw.slice(geometry.length);
+    const projected = points.map((point, index) => ({
+      point,
+      ...project(pointRaws[index]),
+    }));
+
+    return { projected, geometryPath };
+  }, [geometry, points]);
+
+  const { projected, geometryPath } = layout;
+  const hasGeometry = geometry.length >= 2;
   const pickupPos = projected.find((p) => p.point.kind === "pickup");
   const dropoffPos = projected.find((p) => p.point.kind === "dropoff");
   const courierPos = projected.find((p) => p.point.kind === "courier");
@@ -171,31 +203,45 @@ export function RouteMiniMap({
           />
         ))}
 
-        {pickupPos && dropoffPos && (
-          <line
-            x1={pickupPos.px}
-            y1={pickupPos.py}
-            x2={dropoffPos.px}
-            y2={dropoffPos.py}
+        {hasGeometry ? (
+          <path
+            d={geometryPath}
+            fill="none"
             stroke="#000000"
             strokeWidth={3}
-            strokeDasharray="8 6"
             strokeLinecap="round"
-            opacity={0.65}
+            strokeLinejoin="round"
+            opacity={0.75}
           />
-        )}
-        {courierPos && dropoffPos && (
-          <line
-            x1={courierPos.px}
-            y1={courierPos.py}
-            x2={dropoffPos.px}
-            y2={dropoffPos.py}
-            stroke="#555555"
-            strokeWidth={2}
-            strokeDasharray="3 5"
-            strokeLinecap="round"
-            opacity={0.8}
-          />
+        ) : (
+          <>
+            {pickupPos && dropoffPos && (
+              <line
+                x1={pickupPos.px}
+                y1={pickupPos.py}
+                x2={dropoffPos.px}
+                y2={dropoffPos.py}
+                stroke="#000000"
+                strokeWidth={3}
+                strokeDasharray="8 6"
+                strokeLinecap="round"
+                opacity={0.65}
+              />
+            )}
+            {courierPos && dropoffPos && (
+              <line
+                x1={courierPos.px}
+                y1={courierPos.py}
+                x2={dropoffPos.px}
+                y2={dropoffPos.py}
+                stroke="#555555"
+                strokeWidth={2}
+                strokeDasharray="3 5"
+                strokeLinecap="round"
+                opacity={0.8}
+              />
+            )}
+          </>
         )}
 
         {projected.length === 0 && (

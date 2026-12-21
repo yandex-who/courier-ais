@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Space, Spin } from "antd";
-import type { Address } from "../api/types";
+import type { Address, OrderRouteResponse } from "../api/types";
 import type { CourierPosition } from "../hooks/useOrderPosition";
+import { routeGeometryPoints } from "../utils/route";
 import { RouteMiniMap } from "./RouteMiniMap";
 
 let yandexLoaderPromise: Promise<any> | null = null;
@@ -43,20 +44,23 @@ type YandexOrderMapProps = {
   pickup?: Address | null;
   dropoff?: Address | null;
   courier?: CourierPosition | null;
+  /** Маршрут из dispatch: реальная геометрия вместо прямой пунктирной линии. */
+  route?: OrderRouteResponse | null;
   height?: number;
   onOpenOrder: (orderId: number) => void;
 };
 
 /**
- * Карта Яндекс.Карт (JS API 2.1) для выбранного заказа: забор, доставка и
- * живая позиция курьера. Если ключ не задан или API недоступен — мягко
- * откатывается на SVG-схему маршрута.
+ * Карта Яндекс.Карт (JS API 2.1) для выбранного заказа: маршрут из dispatch
+ * (геометрия OSRM), забор, доставка и живая позиция курьера. Если ключ не
+ * задан или API недоступен — мягко откатывается на SVG-схему маршрута.
  */
 export function YandexOrderMap({
   orderId,
   pickup,
   dropoff,
   courier,
+  route,
   height = 480,
   onOpenOrder,
 }: YandexOrderMapProps) {
@@ -65,6 +69,7 @@ export function YandexOrderMap({
   const mapRef = useRef<any>(null);
   const onOpenRef = useRef(onOpenOrder);
   onOpenRef.current = onOpenOrder;
+  const geometry = useMemo(() => routeGeometryPoints(route), [route]);
 
   const [mapReady, setMapReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,7 +135,19 @@ export function YandexOrderMap({
 
     const open = () => onOpenRef.current(orderId);
 
-    if (hasPickup && hasDropoff && pickup && dropoff) {
+    if (geometry.length >= 2) {
+      // Реальная геометрия маршрута из dispatch (координаты уже [lat, lon]).
+      const line = new ymaps.Polyline(
+        geometry.map((p) => [p.lat, p.lon]),
+        {},
+        {
+          strokeColor: "#000000",
+          strokeWidth: 4,
+          strokeOpacity: 0.8,
+        },
+      );
+      map.geoObjects.add(line);
+    } else if (hasPickup && hasDropoff && pickup && dropoff) {
       const line = new ymaps.Polyline(
         [
           [pickup.lat, pickup.lon],
@@ -191,7 +208,7 @@ export function YandexOrderMap({
       );
     }
 
-    if (points.length > 1) {
+    if (points.length > 1 || geometry.length >= 2) {
       const bounds = map.geoObjects.getBounds();
       if (bounds) {
         map.setBounds(bounds, { checkZoomRange: true, zoomMargin: 40 });
@@ -199,7 +216,7 @@ export function YandexOrderMap({
     } else if (points.length === 1) {
       map.setCenter(points[0], 14);
     }
-  }, [mapReady, orderId, pickup, dropoff, courier]);
+  }, [mapReady, orderId, pickup, dropoff, courier, geometry]);
 
   if (!apiKey) {
     return (
@@ -214,6 +231,7 @@ export function YandexOrderMap({
           pickup={pickup}
           dropoff={dropoff}
           courier={courier}
+          route={route}
           height={height}
           onPointClick={() => onOpenOrder(orderId)}
         />
@@ -234,6 +252,7 @@ export function YandexOrderMap({
           pickup={pickup}
           dropoff={dropoff}
           courier={courier}
+          route={route}
           height={height}
           onPointClick={() => onOpenOrder(orderId)}
         />

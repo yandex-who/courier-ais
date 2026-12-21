@@ -109,6 +109,35 @@ export interface OrderHistoryResponse {
   total: number;
 }
 
+// ---------- Маршрут заказа (геометрия из dispatch) ----------
+
+export interface RouteStop {
+  order_id: number;
+  stop_type: "pickup" | "dropoff" | string;
+  address_text: string;
+  lat: number;
+  lon: number;
+  seq: number;
+  degraded: boolean;
+}
+
+export interface LineStringGeometry {
+  type: "LineString";
+  /** GeoJSON: [lon, lat] */
+  coordinates: Array<[number, number]>;
+}
+
+export interface OrderRouteResponse {
+  order_id: number;
+  courier_id: number;
+  distance_km: number;
+  duration_min: number;
+  degraded: boolean;
+  stops: RouteStop[];
+  geometry: LineStringGeometry | null;
+  built_at: string;
+}
+
 export interface ProblematicOrder {
   id: number;
   status: OrderStatus;

@@ -38,6 +38,7 @@ import { ReassignModal } from "../components/ReassignModal";
 import { RouteMiniMap } from "../components/RouteMiniMap";
 import { StatusTag } from "../components/StatusTag";
 import { useOrderPosition, type PositionConnection } from "../hooks/useOrderPosition";
+import { useOrderRoute } from "../hooks/useOrderRoute";
 import {
   formatCoords,
   formatDateTime,
@@ -45,6 +46,7 @@ import {
   formatRub,
 } from "../utils/format";
 import { initiatorLabel, orderStatusLabel } from "../utils/labels";
+import { routeSummary } from "../utils/route";
 
 const ACTIVE_TRACKING_STATUSES: OrderStatus[] = [
   "assigned",
@@ -161,6 +163,7 @@ export function OrderCardPage() {
       ACTIVE_TRACKING_STATUSES.includes(order.status),
   );
   const live = useOrderPosition(validOrderId ? orderId : null, trackingEnabled);
+  const routeState = useOrderRoute(validOrderId ? orderId : null, true, reloadKey);
 
   const courierSuggestions = useMemo(
     () => (order?.courier_id ? [order.courier_id] : []),
@@ -441,9 +444,23 @@ export function OrderCardPage() {
                   pickup={order.pickup}
                   dropoff={order.dropoff}
                   courier={live.position}
+                  route={routeState.route}
                   height={270}
                 />
                 <div style={{ marginTop: 10 }}>
+                  {routeState.route ? (
+                    <div style={{ marginBottom: 4 }}>
+                      <Typography.Text style={{ fontSize: 12 }}>
+                        {routeSummary(routeState.route)}
+                      </Typography.Text>
+                    </div>
+                  ) : routeState.loading ? (
+                    <div style={{ marginBottom: 4 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        Загружаем маршрут из dispatch…
+                      </Typography.Text>
+                    </div>
+                  ) : null}
                   {trackingEnabled ? (
                     live.position ? (
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -469,6 +486,15 @@ export function OrderCardPage() {
                     </Typography.Text>
                   )}
                 </div>
+                {routeState.error && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="Маршрут из dispatch недоступен"
+                    description={`${routeState.error}. Показана упрощённая схема.`}
+                    style={{ marginTop: 10 }}
+                  />
+                )}
                 {live.connection === "error" && live.error && (
                   <Alert
                     type="warning"

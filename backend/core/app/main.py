@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import RABBITMQ_URL, validate_config
+from app.modules.admin.routing import close_routing
 from app.modules.orders.geocoder import close_geocoder
 from app.modules.couriers.positions import close_positions
 from app.modules.identity.api import router as identity_router
@@ -103,6 +104,7 @@ async def lifespan(app: FastAPI):
     finally:
         await close_geocoder()
         await close_positions()
+        await close_routing()
 
 
 app = FastAPI(

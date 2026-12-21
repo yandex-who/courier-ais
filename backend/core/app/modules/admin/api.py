@@ -20,7 +20,6 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +37,7 @@ from app.modules.admin.schemas import (
     DashboardResponse,
     OrderHistoryItem,
     OrderHistoryResponse,
+    OrderRouteResponse,
     PartnerModerationResponse,
     PendingCourierResponse,
     PendingCouriersListResponse,
@@ -52,7 +52,11 @@ from app.modules.admin.schemas import (
     UnblockUserRequest,
     UnblockUserResponse,
 )
-from common import config
+from app.modules.admin.routing import (
+    DispatchRouting,
+    RoutingUnavailableError,
+    get_routing,
+)
 from app.modules.admin.service import (
     AdminConflictError,
     AdminNotFoundError,
@@ -66,7 +70,6 @@ from app.modules.orders.service import (
     OrderNotFoundError,
     StatusConflictError,
 )
-from app.modules.orders.repository import as_utc
 from common.enums import OrderStatus
 from common.event_models import Address
 
@@ -595,100 +598,46 @@ async def order_history(
 
 
 # =====================================================================
-# Маршруты заказов (админка)
+# Маршрут заказа (геометрия из dispatch)
 # =====================================================================
 
 @router.get(
     "/orders/{order_id}/route",
-    summary="Получить маршрут заказа",
+    response_model=OrderRouteResponse,
+    summary="Маршрут заказа",
     description="""
-    Проксирует GET /internal/routing/{courier_id} из dispatch для получения
-    реального маршрута курьера (GeoJSON LineString, остановки, degraded).
-    Возвращает 404, если заказа нет или у него нет курьера.
-    """,
-    responses={404: {"description": "Заказ не найден или у заказа нет курьера"}},
+Маршрут курьера заказа из dispatch (`GET /internal/routing/{courier_id}`):
+геометрия GeoJSON LineString в порядке `[lon, lat]`, остановки (забор и
+доставка всех заказов курьера), расстояние, длительность и флаг
+`degraded` (OSRM недоступен — dispatch вернул прямые отрезки).
+
+Карта в admin-web рисует эту геометрию вместо схематичной прямой; 404 —
+штатный ответ «маршрута нет» (заказ без курьера или dispatch ещё не
+строил маршрут), фронтенд в этом случае показывает резервную SVG-схему.
+
+- 404 — заказ не найден, курьер не назначен или маршрут не построен;
+- 503 — сервис маршрутов dispatch недоступен (запрос можно повторить).
+""",
+    responses={
+        404: {"description": "Заказ, курьер или маршрут не найден"},
+        503: {"description": "Сервис маршрутов dispatch недоступен"},
+    },
 )
-async def get_order_route(
+async def order_route(
     order_id: int,
     admin: tuple[int, str] = Depends(get_current_admin),
     service: AdminService = Depends(_get_service),
-) -> dict:
-    """Получить маршрут заказа через прокси в dispatch."""
-    # Сначала проверяем, что заказ существует и у него есть курьер
+    routing: DispatchRouting = Depends(get_routing),
+) -> OrderRouteResponse:
     try:
-        order = await service.get_order_by_id(order_id)
-    except AdminNotFoundError:
-        raise _not_found("Order not found")
-    
-    if not order.courier_id:
-        raise _not_found("Order has no assigned courier")
-    
-    # Проксируем запрос в dispatch
-    dispatch_url = f"{config.DISPATCH_URL}/internal/routing/{order.courier_id}"
-    
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.get(dispatch_url)
-            response.raise_for_status()
-            data = response.json()
-            # Добавляем order_id в ответ, если его нет
-            if isinstance(data, dict) and "order_id" not in data:
-                data["order_id"] = order_id
-            return data
-        except httpx.HTTPError as exc:
-            log.warning(
-                "Failed to fetch route from dispatch for order %s: %s",
-                order_id,
-                type(exc).__name__,
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="Failed to fetch route from dispatch service"
-            )
-
-
-@router.get(
-    "/orders/{order_id}/track",
-    summary="Получить историю трекинга заказа",
-    description="""
-    Проксирует историю точек из tracking за период. 
-    Возвращает 404, если заказа нет.
-    """,
-    responses={404: {"description": "Заказ не найден"}},
-)
-async def get_order_track(
-    order_id: int,
-    admin: tuple[int, str] = Depends(get_current_admin),
-    service: AdminService = Depends(_get_service),
-) -> dict:
-    """Получить историю трекинга заказа через прокси в tracking."""
-    try:
-        order = await service.get_order_by_id(order_id)
-    except AdminNotFoundError:
-        raise _not_found("Order not found")
-    
-    # Проксируем запрос в tracking
-    tracking_url = f"{config.TRACKING_URL}/internal/orders/{order_id}/track"
-    
-    async with httpx.AsyncClient() as client:
-        try:
-            response = await client.get(tracking_url)
-            response.raise_for_status()
-            data = response.json()
-            # Добавляем order_id в ответ, если его нет
-            if isinstance(data, dict) and "order_id" not in data:
-                data["order_id"] = order_id
-            return data
-        except httpx.HTTPError as exc:
-            log.warning(
-                "Failed to fetch track from tracking for order %s: %s",
-                order_id,
-                type(exc).__name__,
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="Failed to fetch track from tracking service"
-            )
+        return await service.order_route(order_id, routing)
+    except AdminNotFoundError as e:
+        raise _not_found(str(e))
+    except RoutingUnavailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Routing service is unavailable",
+        )
 
 
 # =====================================================================

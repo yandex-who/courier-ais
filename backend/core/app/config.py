@@ -140,9 +140,3 @@ def _validate_price_settings() -> None:
     if p.size_coef_s <= 0 or p.size_coef_m <= 0 or p.size_coef_l <= 0:
         raise ConfigError("ORDER_SIZE_COEF_* must be positive")
 
-
-# --- URL сервисов --------------------------------------------------------------
-
-# URL для взаимодействия с другими сервисами
-DISPATCH_URL: str = _require("DISPATCH_URL")
-TRACKING_URL: str = _require("TRACKING_URL")

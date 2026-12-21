@@ -23,7 +23,9 @@ import type { AdminOrderListItem, OrderResponse, OrderStatus } from "../api/type
 import { StatusTag } from "../components/StatusTag";
 import { YandexOrderMap } from "../components/YandexOrderMap";
 import { useOrderPosition } from "../hooks/useOrderPosition";
+import { useOrderRoute } from "../hooks/useOrderRoute";
 import { formatCoords, formatDateTimeShort } from "../utils/format";
+import { routeSummary } from "../utils/route";
 
 const ACTIVE_STATUSES: OrderStatus[] = ["assigned", "picked_up", "in_transit"];
 const POLL_INTERVAL_MS = 10_000;
@@ -163,6 +165,7 @@ export function MapPage() {
       ACTIVE_STATUSES.includes(selectedOrder.status),
   );
   const live = useOrderPosition(selectedId, selectedIsActive);
+  const routeState = useOrderRoute(selectedId, Boolean(selectedId), reloadKey);
   const liveTag = describePositionConnection(live.connection, live.error);
 
   const selectedItem = useMemo(
@@ -390,9 +393,29 @@ export function MapPage() {
                   pickup={selectedOrder.pickup}
                   dropoff={selectedOrder.dropoff}
                   courier={live.position}
+                  route={routeState.route}
                   height={430}
                   onOpenOrder={openOrderCard}
                 />
+
+                {routeState.route ? (
+                  <Typography.Text style={{ fontSize: 12 }}>
+                    {routeSummary(routeState.route)}
+                  </Typography.Text>
+                ) : routeState.loading ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    Загружаем маршрут из dispatch…
+                  </Typography.Text>
+                ) : null}
+
+                {routeState.error && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="Маршрут из dispatch недоступен"
+                    description={`${routeState.error}. Показана схематичная прямая.`}
+                  />
+                )}
 
                 {live.position ? (
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>

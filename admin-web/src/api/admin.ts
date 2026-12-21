@@ -8,6 +8,7 @@ import type {
   NotificationList,
   OrderHistoryResponse,
   OrderResponse,
+  OrderRouteResponse,
   OrderStatus,
   OrdersReportResponse,
   PartnerModerationResponse,
@@ -73,6 +74,16 @@ export function fetchOrderHistory(
   signal?: AbortSignal,
 ): Promise<OrderHistoryResponse> {
   return request<OrderHistoryResponse>("GET", `/v1/admin/orders/${orderId}/history`, {
+    signal,
+  });
+}
+
+/** Маршрут курьера заказа из dispatch (404 — маршрут ещё не построен). */
+export function fetchOrderRoute(
+  orderId: number,
+  signal?: AbortSignal,
+): Promise<OrderRouteResponse> {
+  return request<OrderRouteResponse>("GET", `/v1/admin/orders/${orderId}/route`, {
     signal,
   });
 }
