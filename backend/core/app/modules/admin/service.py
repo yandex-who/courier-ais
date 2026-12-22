@@ -530,3 +530,13 @@ class AdminService:
             raise AdminNotFoundError("Order not found")
         history = await self.orders.list_history(order_id)
         return order, history
+
+    async def get_order_by_id(self, order_id: int) -> Order:
+        """Получить заказ по ID для прокси-эндпойнтов маршрута и трека.
+
+        404, если заказа нет.
+        """
+        order = await self.orders.get_by_id(order_id)
+        if order is None:
+            raise AdminNotFoundError("Order not found")
+        return order

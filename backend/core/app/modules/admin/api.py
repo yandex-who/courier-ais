@@ -17,8 +17,10 @@ app/dependencies.py): без токена — 401, не админу — 403. З
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +52,7 @@ from app.modules.admin.schemas import (
     UnblockUserRequest,
     UnblockUserResponse,
 )
+from common import config
 from app.modules.admin.service import (
     AdminConflictError,
     AdminNotFoundError,
@@ -63,6 +66,7 @@ from app.modules.orders.service import (
     OrderNotFoundError,
     StatusConflictError,
 )
+from app.modules.orders.repository import as_utc
 from common.enums import OrderStatus
 from common.event_models import Address
 
@@ -591,6 +595,103 @@ async def order_history(
 
 
 # =====================================================================
+# Маршруты заказов (админка)
+# =====================================================================
+
+@router.get(
+    "/orders/{order_id}/route",
+    summary="Получить маршрут заказа",
+    description="""
+    Проксирует GET /internal/routing/{courier_id} из dispatch для получения
+    реального маршрута курьера (GeoJSON LineString, остановки, degraded).
+    Возвращает 404, если заказа нет или у него нет курьера.
+    """,
+    responses={404: {"description": "Заказ не найден или у заказа нет курьера"}},
+)
+async def get_order_route(
+    order_id: int,
+    admin: tuple[int, str] = Depends(get_current_admin),
+    service: AdminService = Depends(_get_service),
+) -> dict:
+    """Получить маршрут заказа через прокси в dispatch."""
+    # Сначала проверяем, что заказ существует и у него есть курьер
+    try:
+        order = await service.get_order_by_id(order_id)
+    except AdminNotFoundError:
+        raise _not_found("Order not found")
+    
+    if not order.courier_id:
+        raise _not_found("Order has no assigned courier")
+    
+    # Проксируем запрос в dispatch
+    dispatch_url = f"{config.DISPATCH_URL}/internal/routing/{order.courier_id}"
+    
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(dispatch_url)
+            response.raise_for_status()
+            data = response.json()
+            # Добавляем order_id в ответ, если его нет
+            if isinstance(data, dict) and "order_id" not in data:
+                data["order_id"] = order_id
+            return data
+        except httpx.HTTPError as exc:
+            log.warning(
+                "Failed to fetch route from dispatch for order %s: %s",
+                order_id,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Failed to fetch route from dispatch service"
+            )
+
+
+@router.get(
+    "/orders/{order_id}/track",
+    summary="Получить историю трекинга заказа",
+    description="""
+    Проксирует историю точек из tracking за период. 
+    Возвращает 404, если заказа нет.
+    """,
+    responses={404: {"description": "Заказ не найден"}},
+)
+async def get_order_track(
+    order_id: int,
+    admin: tuple[int, str] = Depends(get_current_admin),
+    service: AdminService = Depends(_get_service),
+) -> dict:
+    """Получить историю трекинга заказа через прокси в tracking."""
+    try:
+        order = await service.get_order_by_id(order_id)
+    except AdminNotFoundError:
+        raise _not_found("Order not found")
+    
+    # Проксируем запрос в tracking
+    tracking_url = f"{config.TRACKING_URL}/internal/orders/{order_id}/track"
+    
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(tracking_url)
+            response.raise_for_status()
+            data = response.json()
+            # Добавляем order_id в ответ, если его нет
+            if isinstance(data, dict) and "order_id" not in data:
+                data["order_id"] = order_id
+            return data
+        except httpx.HTTPError as exc:
+            log.warning(
+                "Failed to fetch track from tracking for order %s: %s",
+                order_id,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Failed to fetch track from tracking service"
+            )
+
+
+# =====================================================================
 # Дашборд (задача 13)
 # =====================================================================
 
@@ -655,3 +756,7 @@ def _admin_item(order) -> AdminOrderListItem:
         price_rub=calc.price_rub,
         created_at=order.created_at,
     )
+
+
+# Логгер для модуля
+log = logging.getLogger(__name__)
